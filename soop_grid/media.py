@@ -4,12 +4,14 @@ import hashlib
 import json
 import os
 import struct
+import time
 from collections import deque as deque
 from dataclasses import dataclass as dataclass, field as field
 from fractions import Fraction as Fraction
 from pathlib import Path as Path
 from .h264clock import H264Clock
 from .aac import parse_adts
+from .avtrace import AVTimelineTrace
 from .mpegts import TSMux
 from .mpegts import nals
 from .protocol import GridError
@@ -211,6 +213,7 @@ class MediaSink:
         synchronize_startup=False,
         expected_grid_height=None,
         grid_quality_code=1,
+        diagnostics_dir=None,
     ):
         if expected_grid_height is not None and (
             type(expected_grid_height) is not int or not 144 <= expected_grid_height <= 4320
@@ -238,6 +241,10 @@ class MediaSink:
         self.audio_origin_timestamp = None
         self.pending_audio = deque()
         self.pending_audio_bytes = 0
+        self.startup_video_timestamp = None
+        self.timeline_trace = AVTimelineTrace(diagnostics_dir)
+        self.timeline_trace_first = {}
+        self.timeline_trace_order = 0
         self.files = {}
         self.path = Path(capture_dir) if capture_dir else None
         self.owns_directory = False
@@ -298,7 +305,11 @@ class MediaSink:
         self.emit(data)
         self.stats["stream_emit_bytes"] = self.stats.get("stream_emit_bytes", 0) + len(data)
         if video is not None:
-            payload, timing = video
+            if self.timeline_trace.file is None:
+                payload, timing = video[0], video[1]
+                receive_order = None
+            else:
+                payload, timing, receive_order = video
             self.video_output_hash.update(payload)
             self.stats["video_output_frames"] += 1
             pts = timing["pts"]
@@ -310,7 +321,19 @@ class MediaSink:
             self.stats["video_parameter_prefix_bytes"] = self.stats.get(
                 "video_parameter_prefix_bytes", 0
             ) + len(timing["decoder_prefix"])
-        for payload, units, samples, pts in audio:
+            if self.timeline_trace.file is not None:
+                self.timeline_trace.emitted(
+                    receive_order=receive_order or 0,
+                    kind=timing.get("kind", "I" if timing["idr"] else "P"),
+                    pts=pts,
+                    dts=timing["dts"],
+                )
+        for item in audio:
+            if self.timeline_trace.file is None:
+                payload, units, samples, pts = item[0], item[1], item[2], item[3]
+                receive_order = None
+            else:
+                payload, units, samples, pts, receive_order = item
             self.audio_output_hash.update(payload)
             self.stats["audio_output_access_units"] += units
             self.stats["audio_output_core_samples"] += samples
@@ -323,6 +346,12 @@ class MediaSink:
             self.stats["audio_output_end_pts_90k"] = max(end, self.stats.get("audio_output_end_pts_90k", end))
             self.stats["audio_output_last_packet_duration_90k"] = max(0, end - start)
             self.audio_output_group_duration_window.append(max(0, end - start))
+            if self.timeline_trace.file is not None:
+                self.timeline_trace.emitted(
+                    receive_order=receive_order or 0,
+                    kind="A",
+                    pts=start,
+                )
 
     def reject(self, frame, rejection_code="media_packet_rejected", *, wire_already_captured=False):
         if self.owns_directory:
@@ -355,7 +384,39 @@ class MediaSink:
             except OSError:
                 self.stats["rejected_packet_preservation_failed"] = 1
 
-    def add(self, frame, discard=False):
+    def add(self, frame, discard=False, *, arrival_monotonic_ns=None, receive_order=None):
+        trace_chunk = None
+        if self.timeline_trace.file is not None:
+            trace_chunk = parse_media(frame.body)
+            if receive_order is None:
+                self.timeline_trace_order += 1
+                receive_order = self.timeline_trace_order
+            else:
+                self.timeline_trace_order = max(self.timeline_trace_order, receive_order)
+            if arrival_monotonic_ns is None:
+                arrival_monotonic_ns = time.monotonic_ns()
+            startup_buffered = bool(self.synchronize_startup and not discard)
+            self.timeline_trace.ingress(
+                receive_order=receive_order,
+                sequence=trace_chunk.frame,
+                raw_timestamp=trace_chunk.timestamp,
+                kind=trace_chunk.kind,
+                payload_bytes=len(trace_chunk.payload),
+                arrival_ns=arrival_monotonic_ns,
+                discarded=bool(discard),
+                startup_buffered=startup_buffered,
+                startup_buffer_count=len(self.startup_frames),
+                pending_audio_count=len(self.pending_audio),
+            )
+            self.timeline_trace_first[id(frame)] = (receive_order, arrival_monotonic_ns)
+            if discard:
+                self.timeline_trace.event(
+                    "grid_frame_discarded",
+                    receive_order=receive_order,
+                    sequence=trace_chunk.frame,
+                    raw_timestamp=trace_chunk.timestamp,
+                    media_kind=trace_chunk.kind,
+                )
         if not self.synchronize_startup or discard:
             return self._add(frame, discard)
         chunk = parse_media(frame.body)
@@ -365,9 +426,22 @@ class MediaSink:
             self.startup_audio = chunk.timestamp
         elif chunk.kind in ("I", "P", "B"):
             self.startup_video = True
+            if self.startup_video_timestamp is None:
+                self.startup_video_timestamp = chunk.timestamp
         if self.startup_bytes > 32 << 20 or len(self.startup_frames) > 600:
             raise GridError("media_startup_limit")
         if self.startup_audio is not None and self.startup_video:
+            if self.timeline_trace.file is not None:
+                self.timeline_trace.event(
+                    "startup_buffer_released",
+                    frames=len(self.startup_frames),
+                    bytes=self.startup_bytes,
+                    first_video_timestamp=self.startup_video_timestamp
+                    if self.startup_video_timestamp is not None
+                    else 0,
+                    first_audio_timestamp=self.startup_audio,
+                    audio_minus_video_timestamp=self.startup_audio - self.startup_video_timestamp,
+                )
             self.video_clock.observe_audio(self.startup_audio)
             pending, self.startup_frames = self.startup_frames, []
             self.startup_bytes = 0
@@ -379,6 +453,11 @@ class MediaSink:
     def _add(self, frame, discard=False):
         self.write("grid-wire.bin", frame.wire)
         chunk = parse_media(frame.body)
+        if self.timeline_trace.file is not None:
+            trace_meta = self.timeline_trace_first.pop(id(frame), None)
+            trace_order, arrival_ns = trace_meta if trace_meta is not None else (None, 0)
+        else:
+            trace_order, arrival_ns = None, 0
         self.write("grid-payload.bin", chunk.payload)
         self.payload_hash.update(chunk.payload)
         self.stats["media_packets"] += 1
@@ -438,8 +517,46 @@ class MediaSink:
                 if self.first_discarded_vcl_timestamp is None:
                     self.first_discarded_vcl_timestamp = chunk.timestamp
                 self.last_discarded_vcl_timestamp = chunk.timestamp
+                if self.timeline_trace.file is not None:
+                    self.timeline_trace.event(
+                        "video_preroll_excluded",
+                        receive_order=trace_order or 0,
+                        sequence=chunk.frame,
+                        raw_timestamp=chunk.timestamp,
+                        excluded_frames=self.video_clock.preroll_frames,
+                        arrival_monotonic_ns=arrival_ns,
+                    )
             elif timing is not None and self.first_output_video_dts is None:
                 self.first_output_video_dts = timing["dts"]
+            if self.timeline_trace.file is not None:
+                if timing is None:
+                    self.timeline_trace.mapped(
+                        receive_order=trace_order or 0,
+                        fields={"media_kind": chunk.kind, "timing_status": "preroll_or_header"},
+                    )
+                else:
+                    self.timeline_trace.mapped(
+                        receive_order=trace_order or 0,
+                        fields={
+                            "media_kind": chunk.kind,
+                            "timing_status": "mapped",
+                            "idr": bool(timing["idr"]),
+                            "poc": timing["poc"],
+                            "poc_type": timing["sps"]["poc_type"],
+                            "dts_90k": timing["dts"],
+                            "pts_90k": timing["pts"],
+                            "slice_type": timing["slice_type"],
+                        },
+                    )
+                    self.timeline_trace.timeline_sample(
+                        receive_order=trace_order or 0,
+                        sequence=chunk.frame,
+                        raw_timestamp=chunk.timestamp,
+                        kind=chunk.kind,
+                        arrival_ns=arrival_ns,
+                        pts=timing["pts"],
+                        dts=timing["dts"],
+                    )
             if "video" not in self.stats:
                 info = sps_info(chunk.payload)
                 if info:
@@ -501,6 +618,29 @@ class MediaSink:
             self.stats["audio_core_samples"] += audio.core_samples
             if "audio" not in self.stats:
                 self.stats["audio"] = adts_info(chunk.payload, _parsed=audio)
+            if self.timeline_trace.file is not None:
+                mapped_audio_pts = self.video_clock.audio_pts(sample_clock_timestamp)
+                self.timeline_trace.mapped(
+                    receive_order=trace_order or 0,
+                    fields={
+                        "media_kind": "A",
+                        "timing_status": "mapped",
+                        "sample_rate": audio.config.sample_rate,
+                        "channels": audio.config.channels,
+                        "object_type": audio.config.audio_object_type,
+                        "access_units": audio.access_unit_count,
+                        "core_samples": audio.core_samples,
+                        "pts_90k": round(float(mapped_audio_pts)),
+                    },
+                )
+                self.timeline_trace.timeline_sample(
+                    receive_order=trace_order or 0,
+                    sequence=chunk.frame,
+                    raw_timestamp=chunk.timestamp,
+                    kind="A",
+                    arrival_ns=arrival_ns,
+                    pts=round(float(mapped_audio_pts)),
+                )
         ts = b""
         video_for_emit = None
         audio_for_emit = []
@@ -518,25 +658,57 @@ class MediaSink:
                 self.stats["h264_fixed_vui_timing"] = int(timing["sps"]["timing_fixed"])
                 self.stats["video_timing_model"] = timing["timing_model"]
                 if ts and self.pending_audio:
-                    for timestamp, payload, units, samples, parsed in self.pending_audio:
+                    pending = tuple(self.pending_audio)
+                    for timestamp, payload, units, samples, parsed, audio_receive_order in pending:
                         audio_pts = self.video_clock.audio_pts(timestamp)
                         ts += self.mux.add_audio(audio_pts, payload, _parsed=parsed)
-                        audio_for_emit.append((payload, units, samples, audio_pts))
+                        audio_for_emit.append((payload, units, samples, audio_pts, audio_receive_order))
+                        if self.timeline_trace.file is not None:
+                            self.timeline_trace.event(
+                                "pending_audio_flushed",
+                                receive_order=audio_receive_order or 0,
+                                raw_timestamp=round(float(timestamp)),
+                                pts_90k=round(float(audio_pts)),
+                                access_units=units,
+                                core_samples=samples,
+                            )
         elif not self.mux.started:
             if self.pending_audio_bytes + len(chunk.payload) > 1 << 20 or len(self.pending_audio) >= 64:
                 raise GridError("audio_preroll_limit")
             self.pending_audio.append(
-                (sample_clock_timestamp, chunk.payload, audio.access_unit_count, audio.core_samples, audio)
+                (
+                    sample_clock_timestamp,
+                    chunk.payload,
+                    audio.access_unit_count,
+                    audio.core_samples,
+                    audio,
+                    trace_order,
+                )
             )
             self.pending_audio_bytes += len(chunk.payload)
+            if self.timeline_trace.file is not None:
+                self.timeline_trace.event(
+                    "pending_audio_queued",
+                    receive_order=trace_order or 0,
+                    raw_timestamp=chunk.timestamp,
+                    sample_clock_timestamp_100ns=round(float(sample_clock_timestamp)),
+                    access_units=audio.access_unit_count,
+                    core_samples=audio.core_samples,
+                    pending_count=len(self.pending_audio),
+                    pending_bytes=self.pending_audio_bytes,
+                )
         else:
             audio_pts = self.video_clock.audio_pts(sample_clock_timestamp)
             ts = self.mux.add_audio(audio_pts, chunk.payload, _parsed=audio)
-            audio_for_emit.append((chunk.payload, audio.access_unit_count, audio.core_samples, audio_pts))
+            audio_for_emit.append(
+                (chunk.payload, audio.access_unit_count, audio.core_samples, audio_pts, trace_order)
+            )
         if ts:
             self._record_output(
                 ts,
-                video=(video_for_emit, timing) if video_for_emit is not None else None,
+                video=(video_for_emit, {**timing, "kind": chunk.kind}, trace_order)
+                if video_for_emit is not None
+                else None,
                 audio=audio_for_emit,
             )
             if self.pending_audio and audio_for_emit:
@@ -683,7 +855,16 @@ class MediaSink:
             return
         self.closed = True
         self.stats["startup_unoutput_frames"] = len(self.startup_frames)
+        if self.timeline_trace.file is not None and self.startup_frames:
+            self.timeline_trace.event(
+                "startup_buffer_abandoned",
+                buffered_frames=len(self.startup_frames),
+                buffered_bytes=self.startup_bytes,
+                first_audio_timestamp=self.startup_audio or 0,
+                first_video_timestamp=self.startup_video_timestamp or 0,
+            )
         self.startup_frames.clear()
+        self.timeline_trace_first.clear()
         self.startup_bytes = 0
         failed = False
         for f in self.files.values():
@@ -692,6 +873,8 @@ class MediaSink:
             except OSError:
                 failed = True
         self.files.clear()
+        pending_audio_count = len(self.pending_audio)
+        pending_audio_bytes = self.pending_audio_bytes
         self.stats["audio_preroll_unoutput_access_units"] = sum((item[2] for item in self.pending_audio))
         self.pending_audio.clear()
         self.pending_audio_bytes = 0
@@ -702,6 +885,29 @@ class MediaSink:
         self.update_coverage()
         if self.mux.first_pts is not None:
             self.stats["media_timeline_seconds"] = (self.mux.max_pts - self.mux.min_pts) / 90000
+        if self.timeline_trace.file is not None:
+            self.timeline_trace.event(
+                "coverage_before_validation",
+                video_first_pts_90k=self.stats.get("video_output_first_pts_90k", 0),
+                audio_first_pts_90k=self.stats.get("audio_output_first_pts_90k", 0),
+                video_end_pts_90k=self.stats.get("video_output_end_pts_90k", 0),
+                audio_end_pts_90k=self.stats.get("audio_output_end_pts_90k", 0),
+                start_offset_90k=self.stats.get("av_output_start_offset_90k", 0),
+                end_offset_90k=self.stats.get("av_output_end_offset_90k", 0),
+                coverage_delta_90k=self.stats.get("av_output_coverage_delta_90k", 0),
+                coverage_edge_90k=self.stats.get("av_output_coverage_edge_90k", 0),
+                span_status=self.stats.get("av_track_span_status", "unverified"),
+                video_preroll_frames=self.stats.get("video_preroll_frames", 0),
+                audio_pending_unoutput=self.stats.get("audio_preroll_unoutput_access_units", 0),
+                sequence_discontinuities=self.stats.get("sequence_discontinuities", 0),
+                missing_frames=self.stats.get("missing_frames", 0),
+            )
+            self.timeline_trace.event(
+                "pending_audio_at_close",
+                pending_access_units=self.stats.get("audio_preroll_unoutput_access_units", 0),
+                pending_frames=pending_audio_count,
+                pending_bytes=pending_audio_bytes,
+            )
         if self.owns_directory:
             path = self.path / "grid-analysis.json"
             try:

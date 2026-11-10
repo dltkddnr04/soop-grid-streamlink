@@ -133,6 +133,7 @@ def receive_media(
     continuity = Continuity(stats, report)
     queue = list(parents)
     attempts = packets_without_media = requests_without_media = 0
+    media_receive_order = 0
     rediscoveries_this_outage = 0
     quality = None
     last_error = "no_usable_server_parent"
@@ -345,6 +346,8 @@ def receive_media(
                             stats["catchup_state"] = "unverified_live_boundary"
                         report("live_push_transition_requested")
                 elif frame.command == 0xC748:
+                    arrived_ns = time.monotonic_ns()
+                    media_receive_order += 1
                     if cache_request_at is not None and stats.get("cache_first_byte_ms") is None:
                         stats["cache_first_byte_ms"] = round((time.monotonic() - cache_request_at) * 1000, 3)
                         report("cache_first_media_received")
@@ -373,7 +376,16 @@ def receive_media(
                         )
                         report("overlap_frame_verified")
                     try:
-                        sink.add(frame, discard=not accepted) if not accepted else sink.add(frame)
+                        trace = getattr(sink, "timeline_trace", None)
+                        if trace is not None and trace.file is not None:
+                            sink.add(
+                                frame,
+                                discard=not accepted,
+                                arrival_monotonic_ns=arrived_ns,
+                                receive_order=media_receive_order,
+                            )
+                        else:
+                            sink.add(frame, discard=not accepted) if not accepted else sink.add(frame)
                     except GridError as exc:
                         # Preserve the first packet rejected after media-layout
                         # parsing (for example, an H.264 timing conflict) only
