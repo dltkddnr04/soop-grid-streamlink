@@ -3909,7 +3909,7 @@ def _sg_gateway_obtain_certificate(network, session, report):
         network.release(sock)
 
 
-# Module: stream; source SHA-256: c236d47fecb785287f61050e6ad1d8cf976803bec3e094e571a3b1cb798b9e49
+# Module: stream; source SHA-256: 7cc6cd3442735e057c146f12036d4ce006bc7204337c1316bf3d5a115b2c7db6
 import threading as _sg_stream_threading
 import time as _sg_stream_time
 import logging as _sg_stream_logging
@@ -4077,8 +4077,9 @@ def _sg_stream__receive_attempt(config, network, emit, report, stats):
         def progress(event):
             if config.startup_retries and event == 'parent_last_media_received':
                 sink.update_startup_readiness()
-            if sink.timeline_trace is not None:
-                sink.timeline_trace.control(event)
+            trace = getattr(sink, 'timeline_trace', None)
+            if trace is not None:
+                trace.control(event)
             report(event)
         _sg_stream_receive_media(network, parents, session.bno, node_key, sink, progress, duration, config.max_bytes, rediscover=lambda: _sg_stream_discover_parent(network, session.center, credentials, report, quality=profile.allocation_quality, join_quality=profile.join_quality, is_auto=profile.join_is_auto))
     except BaseException as error:
@@ -4099,12 +4100,12 @@ def _sg_stream__receive_attempt(config, network, emit, report, stats):
         try:
             _sg_stream_validate_media_output(sink.stats)
         except BaseException as error:
-            trace = sink.timeline_trace
+            trace = getattr(sink, 'timeline_trace', None)
             if trace is not None:
                 trace.close(validation='failed', error_code=_sg_stream_safe_error(error))
             raise
         else:
-            trace = sink.timeline_trace
+            trace = getattr(sink, 'timeline_trace', None)
             if trace is not None:
                 trace.close(validation='passed', error_code='none')
 
