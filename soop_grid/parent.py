@@ -130,6 +130,8 @@ def receive_media(
     if hasattr(network, "deadline"):
         network.deadline = deadline
     stats = sink.stats if sink is not None else {}
+    trace = getattr(sink, "timeline_trace", None)
+    trace_enabled = trace is not None and trace.file is not None
     continuity = Continuity(stats, report)
     queue = list(parents)
     attempts = packets_without_media = requests_without_media = 0
@@ -346,8 +348,9 @@ def receive_media(
                             stats["catchup_state"] = "unverified_live_boundary"
                         report("live_push_transition_requested")
                 elif frame.command == 0xC748:
-                    arrived_ns = time.monotonic_ns()
-                    media_receive_order += 1
+                    if trace_enabled:
+                        arrived_ns = time.monotonic_ns()
+                        media_receive_order += 1
                     if cache_request_at is not None and stats.get("cache_first_byte_ms") is None:
                         stats["cache_first_byte_ms"] = round((time.monotonic() - cache_request_at) * 1000, 3)
                         report("cache_first_media_received")
@@ -376,8 +379,7 @@ def receive_media(
                         )
                         report("overlap_frame_verified")
                     try:
-                        trace = getattr(sink, "timeline_trace", None)
-                        if trace is not None and trace.file is not None:
+                        if trace_enabled:
                             sink.add(
                                 frame,
                                 discard=not accepted,

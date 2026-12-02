@@ -72,7 +72,7 @@ FFprobe container duration은 track의 PTS endpoint와 시작 시각을 이용�
 
 ## 계측 변경과 검증
 
-진단 디렉터리가 명시된 경우에만 `av-timeline.jsonl`을 생성한다. 파일은 mode `0600`, 최대 512 KiB / 2,048 records로 제한한다. 최초 128개 미디어 메시지에는 receive order, monotonic arrival, Grid sequence/raw timestamp, kind, payload 크기(내용 제외)를 기록한다. H.264 POC/IDR/slice/output PTS/DTS, AAC config/AU/sample/output PTS, startup/pending/preroll 상태, Cache/Live/recovery control event, A/V coverage 경계를 기록한다. 이후 audio와 video timestamp 대 monotonic 표본을 각각 30초마다 기록한다. 인증정보·URL·채널 식별정보·미디어 payload는 trace에 넣지 않는다.
+진단 디렉터리가 명시된 경우에만 `av-timeline.jsonl`을 생성한다. POSIX에서는 파일 생성 모드 `0600`을 요청한다. Windows 파일 접근은 디렉터리 ACL을 따른다. 로그는 최대 512 KiB / 2,048 records로 제한한다. 최초 128개 미디어 메시지에는 receive order, monotonic arrival, Grid sequence/raw timestamp, kind, payload 크기(내용 제외)를 기록한다. H.264 POC/IDR/slice/output PTS/DTS, AAC config/AU/sample/output PTS, startup/pending/preroll 상태, Cache/Live/recovery control event, A/V coverage 경계를 기록한다. 이후 audio와 video timestamp 대 monotonic 표본을 각각 30초마다 기록한다. 인증정보·URL·채널 식별정보·미디어 payload는 trace에 넣지 않는다. 진단이 비활성화되면 trace 객체·상태 사전·추가 도착 시각 측정을 만들지 않는다.
 
 재현 자료:
 

@@ -215,7 +215,8 @@ def _receive_attempt(config, network, emit, report, stats):
         def progress(event):
             if config.startup_retries and event == "parent_last_media_received":
                 sink.update_startup_readiness()
-            sink.timeline_trace.control(event)
+            if sink.timeline_trace is not None:
+                sink.timeline_trace.control(event)
             report(event)
 
         receive_media(
@@ -243,17 +244,7 @@ def _receive_attempt(config, network, emit, report, stats):
     finally:
         try:
             if sink:
-                try:
-                    sink.close()
-                    if primary is not None:
-                        sink.timeline_trace.close(
-                            validation="not_reached",
-                            error_code=safe_error(primary),
-                        )
-                except Exception:
-                    if primary is None:
-                        raise
-                    report("cleanup_failed_after_primary_error")
+                _close_sink(sink, primary, report)
         finally:
             if credentials:
                 credentials.clear()
@@ -267,14 +258,40 @@ def _receive_attempt(config, network, emit, report, stats):
         try:
             validate_media_output(sink.stats)
         except BaseException as error:
-            trace = getattr(sink, "timeline_trace", None)
+            trace = sink.timeline_trace
             if trace is not None:
                 trace.close(validation="failed", error_code=safe_error(error))
             raise
         else:
-            trace = getattr(sink, "timeline_trace", None)
+            trace = sink.timeline_trace
             if trace is not None:
                 trace.close(validation="passed", error_code="none")
+
+
+def _close_sink(sink, primary, report):
+    """Close media and always finalize an enabled trace if sink cleanup fails."""
+    try:
+        sink.close()
+    except BaseException as cleanup_error:
+        trace = getattr(sink, "timeline_trace", None)
+        if trace is not None:
+            try:
+                trace.close(
+                    validation="sink_close_failed",
+                    error_code=safe_error(cleanup_error),
+                )
+            except Exception:
+                report("trace_close_failed")
+        if primary is None:
+            raise
+        report("cleanup_failed_after_primary_error")
+    else:
+        trace = getattr(sink, "timeline_trace", None)
+        if primary is not None and trace is not None:
+            try:
+                trace.close(validation="not_reached", error_code=safe_error(primary))
+            except Exception:
+                report("trace_close_failed")
 
 
 def receive(config, network, emit, report, stats):

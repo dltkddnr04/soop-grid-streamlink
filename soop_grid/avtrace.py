@@ -30,7 +30,8 @@ _SAFE_FIELDS = frozenset(
     "audio_first_monotonic_ns audio_minus_video_monotonic_ns first_video_pts_90k audio_first_pts_90k "
     "video_end_pts_90k audio_end_pts_90k start_offset_90k end_offset_90k coverage_delta_90k "
     "coverage_edge_90k span_status video_preroll_frames audio_pending_unoutput sequence_discontinuities "
-    "missing_frames pending_access_units pending_frames pending_bytes trace_truncated trace_records "
+    "missing_frames pending_access_units pending_frames pending_count pending_bytes buffered_frames "
+    "buffered_bytes trace_truncated trace_records "
     "trace_bytes media_messages validation error_code".split()
 )
 
@@ -39,10 +40,12 @@ class AVTimelineTrace:
     """Write bounded numeric A/V facts when a private diagnostics dir is enabled."""
 
     def __init__(self, diagnostics_dir):
-        self.started_ns = time.monotonic_ns()
-        self.lock = threading.Lock()
         self.file = None
         self.path = None
+        if diagnostics_dir is None:
+            return
+        self.started_ns = time.monotonic_ns()
+        self.lock = threading.Lock()
         self.bytes_written = 0
         self.record_count = 0
         self.truncated = False
@@ -50,8 +53,6 @@ class AVTimelineTrace:
         self.last_sample_ns = {"A": self.started_ns, "V": self.started_ns}
         self.first_media = {}
         self.first_output_ns = {}
-        if diagnostics_dir is None:
-            return
         directory = Path(diagnostics_dir)
         for suffix in range(1, 5):
             name = "av-timeline.jsonl" if suffix == 1 else f"av-timeline-attempt-{suffix}.jsonl"
@@ -62,7 +63,11 @@ class AVTimelineTrace:
                 continue
             except OSError:
                 return
-            self.file = os.fdopen(fd, "wb")
+            try:
+                self.file = os.fdopen(fd, "wb")
+            except OSError:
+                os.close(fd)
+                return
             self.path = path
             self.event("trace_started", schema=1, limit_bytes=MAX_TRACE_BYTES)
             break
@@ -165,9 +170,9 @@ class AVTimelineTrace:
             receive_order=receive_order,
             media_kind=kind,
             pts_90k=pts,
-            dts_90k=dts if dts is not None else 0,
             emitted_monotonic_ns=now_ns,
             **metadata,
+            **({"dts_90k": dts} if dts is not None else {}),
         )
         if kind not in self.first_output_ns:
             self.first_output_ns[kind] = now_ns
