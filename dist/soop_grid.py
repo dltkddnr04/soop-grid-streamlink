@@ -12,6 +12,163 @@ $type live
 """
 
 
+# Module: avtrace; source SHA-256: 196a5d733cb28a9839984e75b4b4e82868837db8f1bf61d3ca3a06a6051fcd6b
+import json as _sg_avtrace_json
+import os as _sg_avtrace_os
+from pathlib import Path as _sg_avtrace_Path
+import re as _sg_avtrace_re
+import threading as _sg_avtrace_threading
+import time as _sg_avtrace_time
+_sg_avtrace_MAX_TRACE_BYTES = 512 << 10
+_sg_avtrace_MAX_TRACE_RECORDS = 2048
+_sg_avtrace_FIRST_MEDIA_MESSAGES = 128
+_sg_avtrace_TIMELINE_SAMPLE_NS = 30000000000
+_sg_avtrace_CONTROL_EVENTS = frozenset('cache_request_sent cache_first_media_received live_push_transition_requested grid_live_resumed overlap_frame_verified first_new_frame_accepted recovery_started recovery_completed recovery_failed parent_failover_started parent_failover_succeeded parent_rediscovery_started parent_rediscovery_completed'.split())
+_sg_avtrace__SAFE_NAME = _sg_avtrace_re.compile('^[a-z][a-z0-9_]{0,47}$')
+_sg_avtrace__SAFE_TEXT = _sg_avtrace_re.compile('^[A-Za-z0-9_.-]{0,80}$')
+_sg_avtrace__SAFE_FIELDS = frozenset('schema limit_bytes receive_order sequence raw_timestamp media_kind payload_bytes arrival_monotonic_ns discarded startup_buffered startup_buffer_count pending_audio_count control_event frames bytes first_video_timestamp first_audio_timestamp audio_minus_video_timestamp timing_status idr poc poc_type dts_90k pts_90k slice_type sample_rate channels object_type access_units core_samples sample_clock_timestamp_100ns excluded_frames emitted_monotonic_ns video_first_monotonic_ns audio_first_monotonic_ns audio_minus_video_monotonic_ns first_video_pts_90k audio_first_pts_90k video_end_pts_90k audio_end_pts_90k start_offset_90k end_offset_90k coverage_delta_90k coverage_edge_90k span_status video_preroll_frames audio_pending_unoutput sequence_discontinuities missing_frames pending_access_units pending_frames pending_count pending_bytes buffered_frames buffered_bytes trace_truncated trace_records trace_bytes media_messages validation error_code'.split())
+
+class _sg_avtrace_AVTimelineTrace:
+    """Write bounded numeric A/V facts when a private diagnostics dir is enabled."""
+
+    def __init__(self, diagnostics_dir):
+        self.file = None
+        self.path = None
+        if diagnostics_dir is None:
+            return
+        self.started_ns = _sg_avtrace_time.monotonic_ns()
+        self.lock = _sg_avtrace_threading.Lock()
+        self.bytes_written = 0
+        self.record_count = 0
+        self.truncated = False
+        self.media_message_count = 0
+        self.last_sample_ns = {'A': self.started_ns, 'V': self.started_ns}
+        self.first_media = {}
+        self.first_output_ns = {}
+        directory = _sg_avtrace_Path(diagnostics_dir)
+        for suffix in range(1, 5):
+            name = 'av-timeline.jsonl' if suffix == 1 else f'av-timeline-attempt-{suffix}.jsonl'
+            path = directory / name
+            try:
+                fd = _sg_avtrace_os.open(path, _sg_avtrace_os.O_WRONLY | _sg_avtrace_os.O_CREAT | _sg_avtrace_os.O_EXCL, 384)
+            except FileExistsError:
+                continue
+            except OSError:
+                return
+            try:
+                self.file = _sg_avtrace_os.fdopen(fd, 'wb')
+            except OSError:
+                _sg_avtrace_os.close(fd)
+                return
+            self.path = path
+            self.event('trace_started', schema=1, limit_bytes=_sg_avtrace_MAX_TRACE_BYTES)
+            break
+
+    @staticmethod
+    def _safe_fields(fields):
+        result = {}
+        for key, value in fields.items():
+            if not isinstance(key, str) or key not in _sg_avtrace__SAFE_FIELDS or (not _sg_avtrace__SAFE_NAME.fullmatch(key)):
+                continue
+            if type(value) is bool:
+                result[key] = value
+            elif type(value) is int and -(1 << 63) <= value < 1 << 64:
+                result[key] = value
+            elif isinstance(value, str) and _sg_avtrace__SAFE_TEXT.fullmatch(value):
+                result[key] = value
+        return result
+
+    def event(self, event, *, _final_record=False, **fields):
+        if self.file is None:
+            return False
+        if not isinstance(event, str) or not _sg_avtrace__SAFE_TEXT.fullmatch(event):
+            return False
+        now_ns = _sg_avtrace_time.monotonic_ns()
+        record = {'event': event, 'elapsed_ns': max(0, now_ns - self.started_ns), **self._safe_fields(fields)}
+        try:
+            encoded = _sg_avtrace_json.dumps(record, separators=(',', ':'), sort_keys=True).encode('ascii') + b'\n'
+        except (TypeError, UnicodeEncodeError):
+            return False
+        with self.lock:
+            if self.truncated and (not _final_record):
+                return False
+            record_limit = _sg_avtrace_MAX_TRACE_RECORDS if _final_record else _sg_avtrace_MAX_TRACE_RECORDS - 1
+            byte_limit = _sg_avtrace_MAX_TRACE_BYTES if _final_record else _sg_avtrace_MAX_TRACE_BYTES - 1024
+            if self.record_count >= record_limit:
+                self.truncated = True
+                return False
+            if self.bytes_written + len(encoded) > byte_limit:
+                self.truncated = True
+                return False
+            try:
+                self.file.write(encoded)
+                self.bytes_written += len(encoded)
+                self.record_count += 1
+                return True
+            except OSError:
+                self.truncated = True
+                return False
+
+    def ingress(self, *, receive_order, sequence, raw_timestamp, kind, payload_bytes, arrival_ns, discarded, startup_buffered, startup_buffer_count, pending_audio_count):
+        self.media_message_count += 1
+        detail = self.media_message_count <= _sg_avtrace_FIRST_MEDIA_MESSAGES
+        if detail:
+            self.first_media[receive_order] = {'arrival_monotonic_ns': arrival_ns}
+            self.event('av_message_received', receive_order=receive_order, sequence=sequence, raw_timestamp=raw_timestamp, media_kind=kind, payload_bytes=payload_bytes, arrival_monotonic_ns=arrival_ns, discarded=discarded, startup_buffered=startup_buffered, startup_buffer_count=startup_buffer_count, pending_audio_count=pending_audio_count)
+        return detail
+
+    def mapped(self, *, receive_order, fields):
+        metadata = self.first_media.get(receive_order)
+        if metadata is None:
+            return
+        self.event('av_message_timing', receive_order=receive_order, **metadata, **fields)
+
+    def emitted(self, *, receive_order, kind, pts, dts=None):
+        metadata = self.first_media.pop(receive_order, None)
+        if metadata is None:
+            return
+        now_ns = _sg_avtrace_time.monotonic_ns()
+        self.event('av_message_emitted', receive_order=receive_order, media_kind=kind, pts_90k=pts, emitted_monotonic_ns=now_ns, **metadata, **{'dts_90k': dts} if dts is not None else {})
+        if kind not in self.first_output_ns:
+            self.first_output_ns[kind] = now_ns
+            if 'A' in self.first_output_ns and any((x in self.first_output_ns for x in ('I', 'P', 'B'))):
+                video_ns = min((self.first_output_ns[x] for x in ('I', 'P', 'B') if x in self.first_output_ns))
+                audio_ns = self.first_output_ns['A']
+                self.event('first_av_output_pair', video_first_monotonic_ns=video_ns, audio_first_monotonic_ns=audio_ns, audio_minus_video_monotonic_ns=audio_ns - video_ns)
+
+    def timeline_sample(self, *, receive_order, sequence, raw_timestamp, kind, arrival_ns, pts=None, dts=None):
+        track = 'A' if kind == 'A' else 'V'
+        if self.file is None or arrival_ns - self.last_sample_ns[track] < _sg_avtrace_TIMELINE_SAMPLE_NS:
+            return
+        self.last_sample_ns[track] = arrival_ns
+        fields = {'receive_order': receive_order, 'sequence': sequence, 'raw_timestamp': raw_timestamp, 'media_kind': kind, 'arrival_monotonic_ns': arrival_ns}
+        if pts is not None:
+            fields['pts_90k'] = pts
+        if dts is not None:
+            fields['dts_90k'] = dts
+        self.event('timeline_sample', **fields)
+
+    def control(self, event):
+        if event in _sg_avtrace_CONTROL_EVENTS:
+            self.event('transport_event', control_event=event)
+
+    def close(self, **final_fields):
+        if self.file is None:
+            return
+        self.event('trace_final', _final_record=True, trace_truncated=self.truncated, trace_records=self.record_count, trace_bytes=self.bytes_written, media_messages=self.media_message_count, **final_fields)
+        with self.lock:
+            try:
+                self.file.flush()
+                _sg_avtrace_os.fsync(self.file.fileno())
+            except OSError:
+                pass
+            try:
+                self.file.close()
+            except OSError:
+                pass
+            self.file = None
+
+
 # Module: protocol; source SHA-256: 0b95fdb268e401c5ec3c71243cba96902b15074d30f52aeff9e5dd414d8bbc6d
 import ipaddress as _sg_protocol_ipaddress
 import socket as _sg_protocol_socket
@@ -2505,17 +2662,19 @@ class _sg_h264clock_H264Clock:
         return self._rescale(timestamp_100ns - self.origin_dts) + 90000
 
 
-# Module: media; source SHA-256: f9c70e13fc3d70ce7033c8f12604b946f1a0d887484f03bfa9eb3021f9a89419
+# Module: media; source SHA-256: b6a2eea20f035d43702dc408d8eee398bfc0ce953c7c8221a68ce76136507fc7
 import hashlib as _sg_media_hashlib
 import json as _sg_media_json
 import os as _sg_media_os
 import struct as _sg_media_struct
+import time as _sg_media_time
 from collections import deque as _sg_media_deque
 from dataclasses import dataclass as _sg_media_dataclass, field as _sg_media_field
 from fractions import Fraction as _sg_media_Fraction
 from pathlib import Path as _sg_media_Path
 _sg_media_H264Clock = _sg_h264clock_H264Clock
 _sg_media_parse_adts = _sg_aac_parse_adts
+_sg_media_AVTimelineTrace = _sg_avtrace_AVTimelineTrace
 _sg_media_TSMux = _sg_mpegts_TSMux
 _sg_media_nals = _sg_mpegts_nals
 _sg_media_GridError = _sg_protocol_GridError
@@ -2686,7 +2845,7 @@ def _sg_media_adts_info(payload, *, _parsed=None):
 
 class _sg_media_MediaSink:
 
-    def __init__(self, emit, capture_dir=None, *, synchronize_startup=False, expected_grid_height=None, grid_quality_code=1):
+    def __init__(self, emit, capture_dir=None, *, synchronize_startup=False, expected_grid_height=None, grid_quality_code=1, diagnostics_dir=None):
         if expected_grid_height is not None and (type(expected_grid_height) is not int or not 144 <= expected_grid_height <= 4320):
             raise _sg_media_GridError('grid_quality_metadata_invalid')
         if type(grid_quality_code) is not int or grid_quality_code not in (1, 2, 4, 8, 32):
@@ -2711,6 +2870,10 @@ class _sg_media_MediaSink:
         self.audio_origin_timestamp = None
         self.pending_audio = _sg_media_deque()
         self.pending_audio_bytes = 0
+        self.startup_video_timestamp = None
+        self.timeline_trace = _sg_media_AVTimelineTrace(diagnostics_dir) if diagnostics_dir is not None else None
+        self.timeline_trace_first = {} if self.timeline_trace is not None else None
+        self.timeline_trace_order = 0 if self.timeline_trace is not None else None
         self.files = {}
         self.path = _sg_media_Path(capture_dir) if capture_dir else None
         self.owns_directory = False
@@ -2730,7 +2893,11 @@ class _sg_media_MediaSink:
                     fd = _sg_media_os.open(self.path / name, _sg_media_os.O_WRONLY | _sg_media_os.O_CREAT | _sg_media_os.O_EXCL, 384)
                     self.files[name] = _sg_media_os.fdopen(fd, 'wb')
         except OSError:
-            self.close()
+            try:
+                self.close()
+            finally:
+                if self.timeline_trace is not None:
+                    self.timeline_trace.close(validation='sink_create_failed', error_code='private_capture_create_failed')
             raise _sg_media_GridError('private_capture_create_failed') from None
 
     def write(self, name, data):
@@ -2744,8 +2911,14 @@ class _sg_media_MediaSink:
         self.write('recording.ts', data)
         self.emit(data)
         self.stats['stream_emit_bytes'] = self.stats.get('stream_emit_bytes', 0) + len(data)
+        trace = self.timeline_trace
+        trace_enabled = trace is not None and trace.file is not None
         if video is not None:
-            payload, timing = video
+            if not trace_enabled:
+                payload, timing = (video[0], video[1])
+                receive_order = None
+            else:
+                payload, timing, receive_order = video
             self.video_output_hash.update(payload)
             self.stats['video_output_frames'] += 1
             pts = timing['pts']
@@ -2753,7 +2926,14 @@ class _sg_media_MediaSink:
             self.stats['video_output_first_pts_90k'] = min(pts, self.stats.get('video_output_first_pts_90k', pts))
             self.stats['video_output_end_pts_90k'] = max(pts, self.stats.get('video_output_end_pts_90k', pts))
             self.stats['video_parameter_prefix_bytes'] = self.stats.get('video_parameter_prefix_bytes', 0) + len(timing['decoder_prefix'])
-        for payload, units, samples, pts in audio:
+            if trace_enabled:
+                trace.emitted(receive_order=receive_order or 0, kind=timing.get('kind', 'I' if timing['idr'] else 'P'), pts=pts, dts=timing['dts'])
+        for item in audio:
+            if not trace_enabled:
+                payload, units, samples, pts = (item[0], item[1], item[2], item[3])
+                receive_order = None
+            else:
+                payload, units, samples, pts, receive_order = item
             self.audio_output_hash.update(payload)
             self.stats['audio_output_access_units'] += units
             self.stats['audio_output_core_samples'] += samples
@@ -2764,6 +2944,8 @@ class _sg_media_MediaSink:
             self.stats['audio_output_end_pts_90k'] = max(end, self.stats.get('audio_output_end_pts_90k', end))
             self.stats['audio_output_last_packet_duration_90k'] = max(0, end - start)
             self.audio_output_group_duration_window.append(max(0, end - start))
+            if trace_enabled:
+                trace.emitted(receive_order=receive_order or 0, kind='A', pts=start)
 
     def reject(self, frame, rejection_code='media_packet_rejected', *, wire_already_captured=False):
         if self.owns_directory:
@@ -2785,7 +2967,24 @@ class _sg_media_MediaSink:
             except OSError:
                 self.stats['rejected_packet_preservation_failed'] = 1
 
-    def add(self, frame, discard=False):
+    def add(self, frame, discard=False, *, arrival_monotonic_ns=None, receive_order=None):
+        trace_chunk = None
+        trace = self.timeline_trace
+        trace_enabled = trace is not None and trace.file is not None
+        if trace_enabled:
+            trace_chunk = _sg_media_parse_media(frame.body)
+            if receive_order is None:
+                self.timeline_trace_order += 1
+                receive_order = self.timeline_trace_order
+            else:
+                self.timeline_trace_order = max(self.timeline_trace_order, receive_order)
+            if arrival_monotonic_ns is None:
+                arrival_monotonic_ns = _sg_media_time.monotonic_ns()
+            startup_buffered = bool(self.synchronize_startup and (not discard))
+            trace.ingress(receive_order=receive_order, sequence=trace_chunk.frame, raw_timestamp=trace_chunk.timestamp, kind=trace_chunk.kind, payload_bytes=len(trace_chunk.payload), arrival_ns=arrival_monotonic_ns, discarded=bool(discard), startup_buffered=startup_buffered, startup_buffer_count=len(self.startup_frames), pending_audio_count=len(self.pending_audio))
+            self.timeline_trace_first[id(frame)] = (receive_order, arrival_monotonic_ns)
+            if discard:
+                trace.event('grid_frame_discarded', receive_order=receive_order, sequence=trace_chunk.frame, raw_timestamp=trace_chunk.timestamp, media_kind=trace_chunk.kind)
         if not self.synchronize_startup or discard:
             return self._add(frame, discard)
         chunk = _sg_media_parse_media(frame.body)
@@ -2795,9 +2994,13 @@ class _sg_media_MediaSink:
             self.startup_audio = chunk.timestamp
         elif chunk.kind in ('I', 'P', 'B'):
             self.startup_video = True
+            if trace_enabled and self.startup_video_timestamp is None:
+                self.startup_video_timestamp = chunk.timestamp
         if self.startup_bytes > 32 << 20 or len(self.startup_frames) > 600:
             raise _sg_media_GridError('media_startup_limit')
         if self.startup_audio is not None and self.startup_video:
+            if trace_enabled:
+                trace.event('startup_buffer_released', frames=len(self.startup_frames), bytes=self.startup_bytes, first_video_timestamp=self.startup_video_timestamp if self.startup_video_timestamp is not None else 0, first_audio_timestamp=self.startup_audio, audio_minus_video_timestamp=self.startup_audio - self.startup_video_timestamp)
             self.video_clock.observe_audio(self.startup_audio)
             pending, self.startup_frames = (self.startup_frames, [])
             self.startup_bytes = 0
@@ -2809,6 +3012,13 @@ class _sg_media_MediaSink:
     def _add(self, frame, discard=False):
         self.write('grid-wire.bin', frame.wire)
         chunk = _sg_media_parse_media(frame.body)
+        trace = self.timeline_trace
+        trace_enabled = trace is not None and trace.file is not None
+        if trace_enabled:
+            trace_meta = self.timeline_trace_first.pop(id(frame), None)
+            trace_order, arrival_ns = trace_meta if trace_meta is not None else (None, 0)
+        else:
+            trace_order, arrival_ns = (None, 0)
         self.write('grid-payload.bin', chunk.payload)
         self.payload_hash.update(chunk.payload)
         self.stats['media_packets'] += 1
@@ -2852,8 +3062,16 @@ class _sg_media_MediaSink:
                 if self.first_discarded_vcl_timestamp is None:
                     self.first_discarded_vcl_timestamp = chunk.timestamp
                 self.last_discarded_vcl_timestamp = chunk.timestamp
+                if trace_enabled:
+                    trace.event('video_preroll_excluded', receive_order=trace_order or 0, sequence=chunk.frame, raw_timestamp=chunk.timestamp, excluded_frames=self.video_clock.preroll_frames, arrival_monotonic_ns=arrival_ns)
             elif timing is not None and self.first_output_video_dts is None:
                 self.first_output_video_dts = timing['dts']
+            if trace_enabled:
+                if timing is None:
+                    trace.mapped(receive_order=trace_order or 0, fields={'media_kind': chunk.kind, 'timing_status': 'preroll_or_header'})
+                else:
+                    trace.mapped(receive_order=trace_order or 0, fields={'media_kind': chunk.kind, 'timing_status': 'mapped', 'idr': bool(timing['idr']), 'poc': timing['poc'], 'poc_type': timing['sps']['poc_type'], 'dts_90k': timing['dts'], 'pts_90k': timing['pts'], 'slice_type': timing['slice_type']})
+                    trace.timeline_sample(receive_order=trace_order or 0, sequence=chunk.frame, raw_timestamp=chunk.timestamp, kind=chunk.kind, arrival_ns=arrival_ns, pts=timing['pts'], dts=timing['dts'])
             if 'video' not in self.stats:
                 info = _sg_media_sps_info(chunk.payload)
                 if info:
@@ -2901,6 +3119,10 @@ class _sg_media_MediaSink:
             self.stats['audio_core_samples'] += audio.core_samples
             if 'audio' not in self.stats:
                 self.stats['audio'] = _sg_media_adts_info(chunk.payload, _parsed=audio)
+            if trace_enabled:
+                mapped_audio_pts = self.video_clock.audio_pts(sample_clock_timestamp)
+                trace.mapped(receive_order=trace_order or 0, fields={'media_kind': 'A', 'timing_status': 'mapped', 'sample_rate': audio.config.sample_rate, 'channels': audio.config.channels, 'object_type': audio.config.audio_object_type, 'access_units': audio.access_unit_count, 'core_samples': audio.core_samples, 'pts_90k': round(float(mapped_audio_pts))})
+                trace.timeline_sample(receive_order=trace_order or 0, sequence=chunk.frame, raw_timestamp=chunk.timestamp, kind='A', arrival_ns=arrival_ns, pts=round(float(mapped_audio_pts)))
         ts = b''
         video_for_emit = None
         audio_for_emit = []
@@ -2918,21 +3140,26 @@ class _sg_media_MediaSink:
                 self.stats['h264_fixed_vui_timing'] = int(timing['sps']['timing_fixed'])
                 self.stats['video_timing_model'] = timing['timing_model']
                 if ts and self.pending_audio:
-                    for timestamp, payload, units, samples, parsed in self.pending_audio:
+                    pending = tuple(self.pending_audio)
+                    for timestamp, payload, units, samples, parsed, audio_receive_order in pending:
                         audio_pts = self.video_clock.audio_pts(timestamp)
                         ts += self.mux.add_audio(audio_pts, payload, _parsed=parsed)
-                        audio_for_emit.append((payload, units, samples, audio_pts))
+                        audio_for_emit.append((payload, units, samples, audio_pts, audio_receive_order))
+                        if trace_enabled:
+                            trace.event('pending_audio_flushed', receive_order=audio_receive_order or 0, raw_timestamp=round(float(timestamp)), pts_90k=round(float(audio_pts)), access_units=units, core_samples=samples)
         elif not self.mux.started:
             if self.pending_audio_bytes + len(chunk.payload) > 1 << 20 or len(self.pending_audio) >= 64:
                 raise _sg_media_GridError('audio_preroll_limit')
-            self.pending_audio.append((sample_clock_timestamp, chunk.payload, audio.access_unit_count, audio.core_samples, audio))
+            self.pending_audio.append((sample_clock_timestamp, chunk.payload, audio.access_unit_count, audio.core_samples, audio, trace_order))
             self.pending_audio_bytes += len(chunk.payload)
+            if trace_enabled:
+                trace.event('pending_audio_queued', receive_order=trace_order or 0, raw_timestamp=chunk.timestamp, sample_clock_timestamp_100ns=round(float(sample_clock_timestamp)), access_units=audio.access_unit_count, core_samples=audio.core_samples, pending_count=len(self.pending_audio), pending_bytes=self.pending_audio_bytes)
         else:
             audio_pts = self.video_clock.audio_pts(sample_clock_timestamp)
             ts = self.mux.add_audio(audio_pts, chunk.payload, _parsed=audio)
-            audio_for_emit.append((chunk.payload, audio.access_unit_count, audio.core_samples, audio_pts))
+            audio_for_emit.append((chunk.payload, audio.access_unit_count, audio.core_samples, audio_pts, trace_order))
         if ts:
-            self._record_output(ts, video=(video_for_emit, timing) if video_for_emit is not None else None, audio=audio_for_emit)
+            self._record_output(ts, video=(video_for_emit, {**timing, 'kind': chunk.kind}, trace_order) if video_for_emit is not None else None, audio=audio_for_emit)
             if self.pending_audio and audio_for_emit:
                 self.pending_audio.clear()
                 self.pending_audio_bytes = 0
@@ -3007,15 +3234,23 @@ class _sg_media_MediaSink:
             return
         self.closed = True
         self.stats['startup_unoutput_frames'] = len(self.startup_frames)
+        trace = self.timeline_trace
+        trace_enabled = trace is not None and trace.file is not None
+        if trace_enabled and self.startup_frames:
+            trace.event('startup_buffer_abandoned', buffered_frames=len(self.startup_frames), buffered_bytes=self.startup_bytes, first_audio_timestamp=self.startup_audio or 0, first_video_timestamp=self.startup_video_timestamp or 0)
         self.startup_frames.clear()
+        if self.timeline_trace_first is not None:
+            self.timeline_trace_first.clear()
         self.startup_bytes = 0
         failed = False
         for f in self.files.values():
             try:
                 f.close()
-            except OSError:
+            except Exception:
                 failed = True
         self.files.clear()
+        pending_audio_count = len(self.pending_audio)
+        pending_audio_bytes = self.pending_audio_bytes
         self.stats['audio_preroll_unoutput_access_units'] = sum((item[2] for item in self.pending_audio))
         self.pending_audio.clear()
         self.pending_audio_bytes = 0
@@ -3026,6 +3261,9 @@ class _sg_media_MediaSink:
         self.update_coverage()
         if self.mux.first_pts is not None:
             self.stats['media_timeline_seconds'] = (self.mux.max_pts - self.mux.min_pts) / 90000
+        if trace_enabled:
+            trace.event('coverage_before_validation', video_first_pts_90k=self.stats.get('video_output_first_pts_90k', 0), audio_first_pts_90k=self.stats.get('audio_output_first_pts_90k', 0), video_end_pts_90k=self.stats.get('video_output_end_pts_90k', 0), audio_end_pts_90k=self.stats.get('audio_output_end_pts_90k', 0), start_offset_90k=self.stats.get('av_output_start_offset_90k', 0), end_offset_90k=self.stats.get('av_output_end_offset_90k', 0), coverage_delta_90k=self.stats.get('av_output_coverage_delta_90k', 0), coverage_edge_90k=self.stats.get('av_output_coverage_edge_90k', 0), span_status=self.stats.get('av_track_span_status', 'unverified'), video_preroll_frames=self.stats.get('video_preroll_frames', 0), audio_pending_unoutput=self.stats.get('audio_preroll_unoutput_access_units', 0), sequence_discontinuities=self.stats.get('sequence_discontinuities', 0), missing_frames=self.stats.get('missing_frames', 0))
+            trace.event('pending_audio_at_close', pending_access_units=self.stats.get('audio_preroll_unoutput_access_units', 0), pending_frames=pending_audio_count, pending_bytes=pending_audio_bytes)
         if self.owns_directory:
             path = self.path / 'grid-analysis.json'
             try:
@@ -3043,7 +3281,7 @@ class _sg_media_MediaSink:
             raise _sg_media_GridError('capture_close_failed')
 
 
-# Module: parent; source SHA-256: f3d77b1419537faa09a512beb37398b16d6f23121d0ceb9e09791e5fccbf1e2a
+# Module: parent; source SHA-256: ed81724490eb17e86b0058ed4c58f5e5d1cbe44ce25a8ac9a0022c57c73e16d3
 import json as _sg_parent_json
 import math as _sg_parent_math
 import struct as _sg_parent_struct
@@ -3131,9 +3369,12 @@ def _sg_parent_receive_media(network, parents, bno, node_key, sink, report, dura
     if hasattr(network, 'deadline'):
         network.deadline = deadline
     stats = sink.stats if sink is not None else {}
+    trace = getattr(sink, 'timeline_trace', None)
+    trace_enabled = trace is not None and trace.file is not None
     continuity = _sg_parent_Continuity(stats, report)
     queue = list(parents)
     attempts = packets_without_media = requests_without_media = 0
+    media_receive_order = 0
     rediscoveries_this_outage = 0
     quality = None
     last_error = 'no_usable_server_parent'
@@ -3318,6 +3559,9 @@ def _sg_parent_receive_media(network, parents, bno, node_key, sink, report, dura
                             stats['catchup_state'] = 'unverified_live_boundary'
                         report('live_push_transition_requested')
                 elif frame.command == 51016:
+                    if trace_enabled:
+                        arrived_ns = _sg_parent_time.monotonic_ns()
+                        media_receive_order += 1
                     if cache_request_at is not None and stats.get('cache_first_byte_ms') is None:
                         stats['cache_first_byte_ms'] = round((_sg_parent_time.monotonic() - cache_request_at) * 1000, 3)
                         report('cache_first_media_received')
@@ -3342,7 +3586,10 @@ def _sg_parent_receive_media(network, parents, bno, node_key, sink, report, dura
                         stats['overlap_verification_ms'] = round((_sg_parent_time.monotonic() - overlap_started) * 1000, 3)
                         report('overlap_frame_verified')
                     try:
-                        sink.add(frame, discard=not accepted) if not accepted else sink.add(frame)
+                        if trace_enabled:
+                            sink.add(frame, discard=not accepted, arrival_monotonic_ns=arrived_ns, receive_order=media_receive_order)
+                        else:
+                            sink.add(frame, discard=not accepted) if not accepted else sink.add(frame)
                     except _sg_parent_GridError as exc:
                         if _sg_parent__is_media_validation_error(exc):
                             if hasattr(sink, 'reject'):
@@ -3662,7 +3909,7 @@ def _sg_gateway_obtain_certificate(network, session, report):
         network.release(sock)
 
 
-# Module: stream; source SHA-256: 2381df55b9b48d170fa77971b29f1c6a230664ad3030999ad4064f003cbc58e8
+# Module: stream; source SHA-256: 7cc6cd3442735e057c146f12036d4ce006bc7204337c1316bf3d5a115b2c7db6
 import threading as _sg_stream_threading
 import time as _sg_stream_time
 import logging as _sg_stream_logging
@@ -3817,7 +4064,7 @@ def _sg_stream__receive_attempt(config, network, emit, report, stats):
         profile = _sg_stream_profile_by_name(config.grid_quality, original_height=config.expected_grid_height if config.grid_quality == 'original' else None)
         stats.update(grid_quality_code=profile.allocation_quality, expected_grid_height=profile.expected_height or 0, grid_quality_verified=0)
         parents, node_key = _sg_stream_discover_parent(network, session.center, credentials, report, quality=profile.allocation_quality, join_quality=profile.join_quality, is_auto=profile.join_is_auto)
-        sink = _sg_stream_MediaSink(emit, config.capture_dir, synchronize_startup=True, expected_grid_height=profile.expected_height, grid_quality_code=profile.allocation_quality)
+        sink = _sg_stream_MediaSink(emit, config.capture_dir, synchronize_startup=True, expected_grid_height=profile.expected_height, grid_quality_code=profile.allocation_quality, diagnostics_dir=config.diagnostics_dir)
         stats.update(sink.stats)
         sink.stats = stats
         duration = config.duration
@@ -3830,6 +4077,9 @@ def _sg_stream__receive_attempt(config, network, emit, report, stats):
         def progress(event):
             if config.startup_retries and event == 'parent_last_media_received':
                 sink.update_startup_readiness()
+            trace = getattr(sink, 'timeline_trace', None)
+            if trace is not None:
+                trace.control(event)
             report(event)
         _sg_stream_receive_media(network, parents, session.bno, node_key, sink, progress, duration, config.max_bytes, rediscover=lambda: _sg_stream_discover_parent(network, session.center, credentials, report, quality=profile.allocation_quality, join_quality=profile.join_quality, is_auto=profile.join_is_auto))
     except BaseException as error:
@@ -3838,12 +4088,7 @@ def _sg_stream__receive_attempt(config, network, emit, report, stats):
     finally:
         try:
             if sink:
-                try:
-                    sink.close()
-                except Exception:
-                    if primary is None:
-                        raise
-                    report('cleanup_failed_after_primary_error')
+                _sg_stream__close_sink(sink, primary, report)
         finally:
             if credentials:
                 credentials.clear()
@@ -3852,7 +4097,39 @@ def _sg_stream__receive_attempt(config, network, emit, report, stats):
             config.clear()
             network.close()
     if primary is None and sink is not None:
-        _sg_stream_validate_media_output(sink.stats)
+        try:
+            _sg_stream_validate_media_output(sink.stats)
+        except BaseException as error:
+            trace = getattr(sink, 'timeline_trace', None)
+            if trace is not None:
+                trace.close(validation='failed', error_code=_sg_stream_safe_error(error))
+            raise
+        else:
+            trace = getattr(sink, 'timeline_trace', None)
+            if trace is not None:
+                trace.close(validation='passed', error_code='none')
+
+def _sg_stream__close_sink(sink, primary, report):
+    """Close media and always finalize an enabled trace if sink cleanup fails."""
+    try:
+        sink.close()
+    except BaseException as cleanup_error:
+        trace = getattr(sink, 'timeline_trace', None)
+        if trace is not None:
+            try:
+                trace.close(validation='sink_close_failed', error_code=_sg_stream_safe_error(cleanup_error))
+            except Exception:
+                report('trace_close_failed')
+        if primary is None:
+            raise
+        report('cleanup_failed_after_primary_error')
+    else:
+        trace = getattr(sink, 'timeline_trace', None)
+        if primary is not None and trace is not None:
+            try:
+                trace.close(validation='not_reached', error_code=_sg_stream_safe_error(primary))
+            except Exception:
+                report('trace_close_failed')
 
 def _sg_stream_receive(config, network, emit, report, stats):
     if not config.startup_retries:
@@ -4301,4 +4578,4 @@ _sg_plugin___plugin__ = _sg_plugin_SoopGridPlugin
 __plugin__ = _sg_plugin___plugin__
 
 
-__grid_names__ = {'aac': {'dataclass': '_sg_aac_dataclass', 'Fraction': '_sg_aac_Fraction', 'GridError': '_sg_aac_GridError', 'MAX_ADTS_BYTES': '_sg_aac_MAX_ADTS_BYTES', 'MAX_ADTS_FRAMES': '_sg_aac_MAX_ADTS_FRAMES', 'SAMPLE_RATES': '_sg_aac_SAMPLE_RATES', 'CHANNEL_COUNTS': '_sg_aac_CHANNEL_COUNTS', 'AACConfig': '_sg_aac_AACConfig', 'ADTSFrame': '_sg_aac_ADTSFrame', 'ADTSResult': '_sg_aac_ADTSResult', 'parse_adts': '_sg_aac_parse_adts'}, 'auth': {'json': '_sg_auth_json', 're': '_sg_auth_re', 'time': '_sg_auth_time', 'SimpleCookie': '_sg_auth_SimpleCookie', 'urlsplit': '_sg_auth_urlsplit', 'requests': '_sg_auth_requests', 'GridError': '_sg_auth_GridError', 'PLAY': '_sg_auth_PLAY', 'LIVE': '_sg_auth_LIVE', 'UA': '_sg_auth_UA', 'ALLOWED': '_sg_auth_ALLOWED', 'identifier': '_sg_auth_identifier', 'destination': '_sg_auth_destination', 'HTTP': '_sg_auth_HTTP'}, 'bootstrap': {'re': '_sg_bootstrap_re', 'math': '_sg_bootstrap_math', 'dataclass': '_sg_bootstrap_dataclass', 'field': '_sg_bootstrap_field', 'HTTP': '_sg_bootstrap_HTTP', 'LIVE': '_sg_bootstrap_LIVE', 'PLAY': '_sg_bootstrap_PLAY', 'destination': '_sg_bootstrap_destination', 'identifier': '_sg_bootstrap_identifier', 'GridError': '_sg_bootstrap_GridError', 'endpoint': '_sg_bootstrap_endpoint', 'profile_by_name': '_sg_bootstrap_profile_by_name', 'Config': '_sg_bootstrap_Config', 'Session': '_sg_bootstrap_Session', 'affirmative_no': '_sg_bootstrap_affirmative_no', 'server_endpoint': '_sg_bootstrap_server_endpoint', 'bootstrap': '_sg_bootstrap_bootstrap'}, 'center': {'hmac': '_sg_center_hmac', 'json': '_sg_center_json', 're': '_sg_center_re', 'struct': '_sg_center_struct', 'time': '_sg_center_time', 'dataclass': '_sg_center_dataclass', 'field': '_sg_center_field', 'AUTH_IV': '_sg_center_AUTH_IV', 'AUTH_KEY': '_sg_center_AUTH_KEY', 'PREFIX': '_sg_center_PREFIX', 'SALT': '_sg_center_SALT', 'ctr': '_sg_center_ctr', 'mixed_header': '_sg_center_mixed_header', 'pad16': '_sg_center_pad16', 'wire_hash': '_sg_center_wire_hash', 'GridError': '_sg_center_GridError', 'center_packet': '_sg_center_center_packet', 'read_frame': '_sg_center_read_frame', 'ADJUST': '_sg_center_ADJUST', 'JOINLOG': '_sg_center_JOINLOG', 'GRID_QUALITY_CODES': '_sg_center_GRID_QUALITY_CODES', 'JOIN_QUALITY_VALUES': '_sg_center_JOIN_QUALITY_VALUES', 'valid_seed': '_sg_center_valid_seed', 'Credentials': '_sg_center_Credentials', 'auth_body': '_sg_center_auth_body', 'join_body': '_sg_center_join_body', 'json_body': '_sg_center_json_body', 'discover_parent': '_sg_center_discover_parent'}, 'crypto': {'struct': '_sg_crypto_struct', 'AES': '_sg_crypto_AES', 'MASK': '_sg_crypto_MASK', 'leftWords': '_sg_crypto_leftWords', 'rightWords': '_sg_crypto_rightWords', 'leftShifts': '_sg_crypto_leftShifts', 'rightShifts': '_sg_crypto_rightShifts', '_boolean': '_sg_crypto__boolean', '_block': '_sg_crypto__block', 'wire_hash': '_sg_crypto_wire_hash', 'pad16': '_sg_crypto_pad16', 'ctr': '_sg_crypto_ctr', 'PREFIX': '_sg_crypto_PREFIX', 'SALT': '_sg_crypto_SALT', 'SERVICE_KEY': '_sg_crypto_SERVICE_KEY', 'SERVICE_IV': '_sg_crypto_SERVICE_IV', 'AUTH_KEY': '_sg_crypto_AUTH_KEY', 'AUTH_IV': '_sg_crypto_AUTH_IV', 'mixed_header': '_sg_crypto_mixed_header', 'service6': '_sg_crypto_service6'}, 'diagnostics': {'errno': '_sg_diagnostics_errno', 'json': '_sg_diagnostics_json', 'logging': '_sg_diagnostics_logging', 'math': '_sg_diagnostics_math', 'os': '_sg_diagnostics_os', 'Path': '_sg_diagnostics_Path', 'threading': '_sg_diagnostics_threading', 'time': '_sg_diagnostics_time', 'Cancelled': '_sg_diagnostics_Cancelled', 'GridError': '_sg_diagnostics_GridError', '_log': '_sg_diagnostics__log', 'EVENTS': '_sg_diagnostics_EVENTS', 'NUMERIC_FIELDS': '_sg_diagnostics_NUMERIC_FIELDS', 'safe_error': '_sg_diagnostics_safe_error', 'STOP_REASONS': '_sg_diagnostics_STOP_REASONS', 'MAX_EVENT_LOG_BYTES': '_sg_diagnostics_MAX_EVENT_LOG_BYTES', 'EVENTS_PER_FLUSH': '_sg_diagnostics_EVENTS_PER_FLUSH', 'FLUSH_INTERVAL_SECONDS': '_sg_diagnostics_FLUSH_INTERVAL_SECONDS', 'HEARTBEAT_INTERVAL_SECONDS': '_sg_diagnostics_HEARTBEAT_INTERVAL_SECONDS', 'REPEATED_MEDIA_EVENT_INTERVAL_SECONDS': '_sg_diagnostics_REPEATED_MEDIA_EVENT_INTERVAL_SECONDS', 'TRACE_FUNCTIONS': '_sg_diagnostics_TRACE_FUNCTIONS', 'safe_sites': '_sg_diagnostics_safe_sites', 'stop_reason': '_sg_diagnostics_stop_reason', 'Diagnostics': '_sg_diagnostics_Diagnostics', 'ERROR_CODES': '_sg_diagnostics_ERROR_CODES'}, 'gateway': {'secrets': '_sg_gateway_secrets', 're': '_sg_gateway_re', 'struct': '_sg_gateway_struct', 'time': '_sg_gateway_time', 'service6': '_sg_gateway_service6', 'identifier': '_sg_gateway_identifier', 'GridError': '_sg_gateway_GridError', 'gateway_packet': '_sg_gateway_gateway_packet', 'read_frame': '_sg_gateway_read_frame', 'login_packet': '_sg_gateway_login_packet', 'certificate_packet': '_sg_gateway_certificate_packet', 'validate_login': '_sg_gateway_validate_login', 'obtain_certificate': '_sg_gateway_obtain_certificate'}, 'h264clock': {'deque': '_sg_h264clock_deque', 'copy': '_sg_h264clock_copy', 'dataclass': '_sg_h264clock_dataclass', 'Fraction': '_sg_h264clock_Fraction', 'nals': '_sg_h264clock_nals', 'GridError': '_sg_h264clock_GridError', 'Reader': '_sg_h264clock_Reader', 'rbsp': '_sg_h264clock_rbsp', '_validate_nal_header': '_sg_h264clock__validate_nal_header', 'skip_scaling_list': '_sg_h264clock_skip_scaling_list', 'skip_hrd': '_sg_h264clock_skip_hrd', '_MAX_DPB_MBS': '_sg_h264clock__MAX_DPB_MBS', '_SUPPORTED_PROFILES': '_sg_h264clock__SUPPORTED_PROFILES', '_HIGH_PROFILES': '_sg_h264clock__HIGH_PROFILES', 'max_dpb_frames': '_sg_h264clock_max_dpb_frames', 'inferred_reorder': '_sg_h264clock_inferred_reorder', 'parse_sps': '_sg_h264clock_parse_sps', 'parse_vui': '_sg_h264clock_parse_vui', 'parse_sei': '_sg_h264clock_parse_sei', '_validate_sei_buffering_period_order': '_sg_h264clock__validate_sei_buffering_period_order', '_sei_alignment': '_sg_h264clock__sei_alignment', '_validate_pps_qp_offsets': '_sg_h264clock__validate_pps_qp_offsets', '_parse_pps_scaling_candidate': '_sg_h264clock__parse_pps_scaling_candidate', 'parse_pps': '_sg_h264clock_parse_pps', '_skip_ref_pic_list_modification': '_sg_h264clock__skip_ref_pic_list_modification', '_skip_weight_list': '_sg_h264clock__skip_weight_list', '_skip_pred_weight_table': '_sg_h264clock__skip_pred_weight_table', '_parse_dec_ref_pic_marking': '_sg_h264clock__parse_dec_ref_pic_marking', 'SliceHeader': '_sg_h264clock_SliceHeader', '_validate_frame_num_progress': '_sg_h264clock__validate_frame_num_progress', '_parse_slice_from_rbsp': '_sg_h264clock__parse_slice_from_rbsp', 'parse_slice': '_sg_h264clock_parse_slice', '_slice_pps_id_from_rbsp': '_sg_h264clock__slice_pps_id_from_rbsp', '_slice_pps_id': '_sg_h264clock__slice_pps_id', 'H264Clock': '_sg_h264clock_H264Clock'}, 'media': {'hashlib': '_sg_media_hashlib', 'json': '_sg_media_json', 'os': '_sg_media_os', 'struct': '_sg_media_struct', 'deque': '_sg_media_deque', 'dataclass': '_sg_media_dataclass', 'field': '_sg_media_field', 'Fraction': '_sg_media_Fraction', 'Path': '_sg_media_Path', 'H264Clock': '_sg_media_H264Clock', 'parse_adts': '_sg_media_parse_adts', 'TSMux': '_sg_media_TSMux', 'nals': '_sg_media_nals', 'GridError': '_sg_media_GridError', 'Chunk': '_sg_media_Chunk', 'layout_facts': '_sg_media_layout_facts', 'parse_media': '_sg_media_parse_media', 'Bits': '_sg_media_Bits', 'sps_info': '_sg_media_sps_info', 'adts_info': '_sg_media_adts_info', 'MediaSink': '_sg_media_MediaSink'}, 'mpegts': {'struct': '_sg_mpegts_struct', 'Fraction': '_sg_mpegts_Fraction', 'parse_adts': '_sg_mpegts_parse_adts', 'GridError': '_sg_mpegts_GridError', 'PCR_INTERVAL_90K': '_sg_mpegts_PCR_INTERVAL_90K', 'PCR_MAX_RECOVERY_GAP_90K': '_sg_mpegts_PCR_MAX_RECOVERY_GAP_90K', 'nals': '_sg_mpegts_nals', 'has_nal': '_sg_mpegts_has_nal', 'crc_mpeg': '_sg_mpegts_crc_mpeg', 'pts_bytes': '_sg_mpegts_pts_bytes', 'TSMux': '_sg_mpegts_TSMux'}, 'parent': {'json': '_sg_parent_json', 'math': '_sg_parent_math', 'struct': '_sg_parent_struct', 'time': '_sg_parent_time', 'dataclass': '_sg_parent_dataclass', 'layout_facts': '_sg_parent_layout_facts', 'parse_media': '_sg_parent_parse_media', 'Continuity': '_sg_parent_Continuity', 'Cancelled': '_sg_parent_Cancelled', 'GridError': '_sg_parent_GridError', 'endpoint': '_sg_parent_endpoint', 'parent_packet': '_sg_parent_parent_packet', 'read_frame': '_sg_parent_read_frame', 'MEDIA_STALL_TIMEOUT': '_sg_parent_MEDIA_STALL_TIMEOUT', 'FAILOVER_BACKOFF_SECONDS': '_sg_parent_FAILOVER_BACKOFF_SECONDS', 'MAX_PARENT_ATTEMPTS_PER_OUTAGE': '_sg_parent_MAX_PARENT_ATTEMPTS_PER_OUTAGE', 'MAX_CENTER_REDISCOVERIES_PER_OUTAGE': '_sg_parent_MAX_CENTER_REDISCOVERIES_PER_OUTAGE', 'Parent': '_sg_parent_Parent', 'parse_parents': '_sg_parent_parse_parents', 'TRANSIENT': '_sg_parent_TRANSIENT', '_is_media_validation_error': '_sg_parent__is_media_validation_error', 'receive_media': '_sg_parent_receive_media'}, 'protocol': {'ipaddress': '_sg_protocol_ipaddress', 'socket': '_sg_protocol_socket', 'struct': '_sg_protocol_struct', 'threading': '_sg_protocol_threading', 'time': '_sg_protocol_time', 'dataclass': '_sg_protocol_dataclass', 'field': '_sg_protocol_field', 'GridError': '_sg_protocol_GridError', 'Cancelled': '_sg_protocol_Cancelled', 'endpoint': '_sg_protocol_endpoint', 'Frame': '_sg_protocol_Frame', 'gateway_packet': '_sg_protocol_gateway_packet', 'center_packet': '_sg_protocol_center_packet', 'parent_packet': '_sg_protocol_parent_packet', 'read_exact': '_sg_protocol_read_exact', 'read_frame': '_sg_protocol_read_frame', 'Network': '_sg_protocol_Network'}, 'quality': {'dataclass': '_sg_quality_dataclass', 're': '_sg_quality_re', 'GridError': '_sg_quality_GridError', 'GridProfile': '_sg_quality_GridProfile', '_GRID_PROFILES': '_sg_quality__GRID_PROFILES', '_LABEL': '_sg_quality__LABEL', 'profile_by_name': '_sg_quality_profile_by_name', 'profiles_from_viewpreset': '_sg_quality_profiles_from_viewpreset'}, 'recovery': {'hashlib': '_sg_recovery_hashlib', 'OrderedDict': '_sg_recovery_OrderedDict', 'GridError': '_sg_recovery_GridError', 'Continuity': '_sg_recovery_Continuity'}, 'startup': {'threading': '_sg_startup_threading', 'time': '_sg_startup_time', 'replace': '_sg_startup_replace', 'GridError': '_sg_startup_GridError', 'Cancelled': '_sg_startup_Cancelled', 'Network': '_sg_startup_Network', 'AttemptStop': '_sg_startup_AttemptStop', 'AttemptNetwork': '_sg_startup_AttemptNetwork', 'StartupStage': '_sg_startup_StartupStage', 'receive_startup': '_sg_startup_receive_startup'}, 'stream': {'threading': '_sg_stream_threading', 'time': '_sg_stream_time', 'logging': '_sg_stream_logging', 'math': '_sg_stream_math', 're': '_sg_stream_re', 'deque': '_sg_stream_deque', 'urlsplit': '_sg_stream_urlsplit', 'StreamError': '_sg_stream_StreamError', 'Stream': '_sg_stream_Stream', 'StreamIO': '_sg_stream_StreamIO', 'HTTP': '_sg_stream_HTTP', 'bootstrap': '_sg_stream_bootstrap', 'receive_startup': '_sg_stream_receive_startup', 'discover_parent': '_sg_stream_discover_parent', 'obtain_certificate': '_sg_stream_obtain_certificate', 'Diagnostics': '_sg_stream_Diagnostics', 'safe_error': '_sg_stream_safe_error', 'stop_reason': '_sg_stream_stop_reason', 'MediaSink': '_sg_stream_MediaSink', 'receive_media': '_sg_stream_receive_media', 'Cancelled': '_sg_stream_Cancelled', 'GridError': '_sg_stream_GridError', 'Network': '_sg_stream_Network', 'profile_by_name': '_sg_stream_profile_by_name', 'profiles_from_viewpreset': '_sg_stream_profiles_from_viewpreset', '_log': '_sg_stream__log', '_INITIAL_TRANSPORT_FAILURES': '_sg_stream__INITIAL_TRANSPORT_FAILURES', 'validate_media_output': '_sg_stream_validate_media_output', 'BoundedBuffer': '_sg_stream_BoundedBuffer', '_receive_attempt': '_sg_stream__receive_attempt', 'receive': '_sg_stream_receive', 'SoopGridReader': '_sg_stream_SoopGridReader', 'SoopGridStream': '_sg_stream_SoopGridStream', 'official_hls_plugin': '_sg_stream_official_hls_plugin', 'official_grid_profiles': '_sg_stream_official_grid_profiles', 'OfficialHLSFallback': '_sg_stream_OfficialHLSFallback', 'SoopAutoStream': '_sg_stream_SoopAutoStream'}, 'plugin': {'os': '_sg_plugin_os', 're': '_sg_plugin_re', 'logging': '_sg_plugin_logging', 'PluginError': '_sg_plugin_PluginError', 'Plugin': '_sg_plugin_Plugin', 'pluginargument': '_sg_plugin_pluginargument', 'pluginmatcher': '_sg_plugin_pluginmatcher', 'stream_sorting_filter': '_sg_plugin_stream_sorting_filter', 'Config': '_sg_plugin_Config', 'GridError': '_sg_plugin_GridError', 'OfficialHLSFallback': '_sg_plugin_OfficialHLSFallback', 'SoopAutoStream': '_sg_plugin_SoopAutoStream', 'SoopGridStream': '_sg_plugin_SoopGridStream', 'official_grid_profiles': '_sg_plugin_official_grid_profiles', 'official_hls_plugin': '_sg_plugin_official_hls_plugin', 'log': '_sg_plugin_log', '_GRID_ORIGINAL_RANK_ALIAS': '_sg_plugin__GRID_ORIGINAL_RANK_ALIAS', 'official_hls_streams': '_sg_plugin_official_hls_streams', 'SoopGridPlugin': '_sg_plugin_SoopGridPlugin', '__plugin__': '_sg_plugin___plugin__'}}
+__grid_names__ = {'aac': {'dataclass': '_sg_aac_dataclass', 'Fraction': '_sg_aac_Fraction', 'GridError': '_sg_aac_GridError', 'MAX_ADTS_BYTES': '_sg_aac_MAX_ADTS_BYTES', 'MAX_ADTS_FRAMES': '_sg_aac_MAX_ADTS_FRAMES', 'SAMPLE_RATES': '_sg_aac_SAMPLE_RATES', 'CHANNEL_COUNTS': '_sg_aac_CHANNEL_COUNTS', 'AACConfig': '_sg_aac_AACConfig', 'ADTSFrame': '_sg_aac_ADTSFrame', 'ADTSResult': '_sg_aac_ADTSResult', 'parse_adts': '_sg_aac_parse_adts'}, 'auth': {'json': '_sg_auth_json', 're': '_sg_auth_re', 'time': '_sg_auth_time', 'SimpleCookie': '_sg_auth_SimpleCookie', 'urlsplit': '_sg_auth_urlsplit', 'requests': '_sg_auth_requests', 'GridError': '_sg_auth_GridError', 'PLAY': '_sg_auth_PLAY', 'LIVE': '_sg_auth_LIVE', 'UA': '_sg_auth_UA', 'ALLOWED': '_sg_auth_ALLOWED', 'identifier': '_sg_auth_identifier', 'destination': '_sg_auth_destination', 'HTTP': '_sg_auth_HTTP'}, 'avtrace': {'json': '_sg_avtrace_json', 'os': '_sg_avtrace_os', 'Path': '_sg_avtrace_Path', 're': '_sg_avtrace_re', 'threading': '_sg_avtrace_threading', 'time': '_sg_avtrace_time', 'MAX_TRACE_BYTES': '_sg_avtrace_MAX_TRACE_BYTES', 'MAX_TRACE_RECORDS': '_sg_avtrace_MAX_TRACE_RECORDS', 'FIRST_MEDIA_MESSAGES': '_sg_avtrace_FIRST_MEDIA_MESSAGES', 'TIMELINE_SAMPLE_NS': '_sg_avtrace_TIMELINE_SAMPLE_NS', 'CONTROL_EVENTS': '_sg_avtrace_CONTROL_EVENTS', '_SAFE_NAME': '_sg_avtrace__SAFE_NAME', '_SAFE_TEXT': '_sg_avtrace__SAFE_TEXT', '_SAFE_FIELDS': '_sg_avtrace__SAFE_FIELDS', 'AVTimelineTrace': '_sg_avtrace_AVTimelineTrace'}, 'bootstrap': {'re': '_sg_bootstrap_re', 'math': '_sg_bootstrap_math', 'dataclass': '_sg_bootstrap_dataclass', 'field': '_sg_bootstrap_field', 'HTTP': '_sg_bootstrap_HTTP', 'LIVE': '_sg_bootstrap_LIVE', 'PLAY': '_sg_bootstrap_PLAY', 'destination': '_sg_bootstrap_destination', 'identifier': '_sg_bootstrap_identifier', 'GridError': '_sg_bootstrap_GridError', 'endpoint': '_sg_bootstrap_endpoint', 'profile_by_name': '_sg_bootstrap_profile_by_name', 'Config': '_sg_bootstrap_Config', 'Session': '_sg_bootstrap_Session', 'affirmative_no': '_sg_bootstrap_affirmative_no', 'server_endpoint': '_sg_bootstrap_server_endpoint', 'bootstrap': '_sg_bootstrap_bootstrap'}, 'center': {'hmac': '_sg_center_hmac', 'json': '_sg_center_json', 're': '_sg_center_re', 'struct': '_sg_center_struct', 'time': '_sg_center_time', 'dataclass': '_sg_center_dataclass', 'field': '_sg_center_field', 'AUTH_IV': '_sg_center_AUTH_IV', 'AUTH_KEY': '_sg_center_AUTH_KEY', 'PREFIX': '_sg_center_PREFIX', 'SALT': '_sg_center_SALT', 'ctr': '_sg_center_ctr', 'mixed_header': '_sg_center_mixed_header', 'pad16': '_sg_center_pad16', 'wire_hash': '_sg_center_wire_hash', 'GridError': '_sg_center_GridError', 'center_packet': '_sg_center_center_packet', 'read_frame': '_sg_center_read_frame', 'ADJUST': '_sg_center_ADJUST', 'JOINLOG': '_sg_center_JOINLOG', 'GRID_QUALITY_CODES': '_sg_center_GRID_QUALITY_CODES', 'JOIN_QUALITY_VALUES': '_sg_center_JOIN_QUALITY_VALUES', 'valid_seed': '_sg_center_valid_seed', 'Credentials': '_sg_center_Credentials', 'auth_body': '_sg_center_auth_body', 'join_body': '_sg_center_join_body', 'json_body': '_sg_center_json_body', 'discover_parent': '_sg_center_discover_parent'}, 'crypto': {'struct': '_sg_crypto_struct', 'AES': '_sg_crypto_AES', 'MASK': '_sg_crypto_MASK', 'leftWords': '_sg_crypto_leftWords', 'rightWords': '_sg_crypto_rightWords', 'leftShifts': '_sg_crypto_leftShifts', 'rightShifts': '_sg_crypto_rightShifts', '_boolean': '_sg_crypto__boolean', '_block': '_sg_crypto__block', 'wire_hash': '_sg_crypto_wire_hash', 'pad16': '_sg_crypto_pad16', 'ctr': '_sg_crypto_ctr', 'PREFIX': '_sg_crypto_PREFIX', 'SALT': '_sg_crypto_SALT', 'SERVICE_KEY': '_sg_crypto_SERVICE_KEY', 'SERVICE_IV': '_sg_crypto_SERVICE_IV', 'AUTH_KEY': '_sg_crypto_AUTH_KEY', 'AUTH_IV': '_sg_crypto_AUTH_IV', 'mixed_header': '_sg_crypto_mixed_header', 'service6': '_sg_crypto_service6'}, 'diagnostics': {'errno': '_sg_diagnostics_errno', 'json': '_sg_diagnostics_json', 'logging': '_sg_diagnostics_logging', 'math': '_sg_diagnostics_math', 'os': '_sg_diagnostics_os', 'Path': '_sg_diagnostics_Path', 'threading': '_sg_diagnostics_threading', 'time': '_sg_diagnostics_time', 'Cancelled': '_sg_diagnostics_Cancelled', 'GridError': '_sg_diagnostics_GridError', '_log': '_sg_diagnostics__log', 'EVENTS': '_sg_diagnostics_EVENTS', 'NUMERIC_FIELDS': '_sg_diagnostics_NUMERIC_FIELDS', 'safe_error': '_sg_diagnostics_safe_error', 'STOP_REASONS': '_sg_diagnostics_STOP_REASONS', 'MAX_EVENT_LOG_BYTES': '_sg_diagnostics_MAX_EVENT_LOG_BYTES', 'EVENTS_PER_FLUSH': '_sg_diagnostics_EVENTS_PER_FLUSH', 'FLUSH_INTERVAL_SECONDS': '_sg_diagnostics_FLUSH_INTERVAL_SECONDS', 'HEARTBEAT_INTERVAL_SECONDS': '_sg_diagnostics_HEARTBEAT_INTERVAL_SECONDS', 'REPEATED_MEDIA_EVENT_INTERVAL_SECONDS': '_sg_diagnostics_REPEATED_MEDIA_EVENT_INTERVAL_SECONDS', 'TRACE_FUNCTIONS': '_sg_diagnostics_TRACE_FUNCTIONS', 'safe_sites': '_sg_diagnostics_safe_sites', 'stop_reason': '_sg_diagnostics_stop_reason', 'Diagnostics': '_sg_diagnostics_Diagnostics', 'ERROR_CODES': '_sg_diagnostics_ERROR_CODES'}, 'gateway': {'secrets': '_sg_gateway_secrets', 're': '_sg_gateway_re', 'struct': '_sg_gateway_struct', 'time': '_sg_gateway_time', 'service6': '_sg_gateway_service6', 'identifier': '_sg_gateway_identifier', 'GridError': '_sg_gateway_GridError', 'gateway_packet': '_sg_gateway_gateway_packet', 'read_frame': '_sg_gateway_read_frame', 'login_packet': '_sg_gateway_login_packet', 'certificate_packet': '_sg_gateway_certificate_packet', 'validate_login': '_sg_gateway_validate_login', 'obtain_certificate': '_sg_gateway_obtain_certificate'}, 'h264clock': {'deque': '_sg_h264clock_deque', 'copy': '_sg_h264clock_copy', 'dataclass': '_sg_h264clock_dataclass', 'Fraction': '_sg_h264clock_Fraction', 'nals': '_sg_h264clock_nals', 'GridError': '_sg_h264clock_GridError', 'Reader': '_sg_h264clock_Reader', 'rbsp': '_sg_h264clock_rbsp', '_validate_nal_header': '_sg_h264clock__validate_nal_header', 'skip_scaling_list': '_sg_h264clock_skip_scaling_list', 'skip_hrd': '_sg_h264clock_skip_hrd', '_MAX_DPB_MBS': '_sg_h264clock__MAX_DPB_MBS', '_SUPPORTED_PROFILES': '_sg_h264clock__SUPPORTED_PROFILES', '_HIGH_PROFILES': '_sg_h264clock__HIGH_PROFILES', 'max_dpb_frames': '_sg_h264clock_max_dpb_frames', 'inferred_reorder': '_sg_h264clock_inferred_reorder', 'parse_sps': '_sg_h264clock_parse_sps', 'parse_vui': '_sg_h264clock_parse_vui', 'parse_sei': '_sg_h264clock_parse_sei', '_validate_sei_buffering_period_order': '_sg_h264clock__validate_sei_buffering_period_order', '_sei_alignment': '_sg_h264clock__sei_alignment', '_validate_pps_qp_offsets': '_sg_h264clock__validate_pps_qp_offsets', '_parse_pps_scaling_candidate': '_sg_h264clock__parse_pps_scaling_candidate', 'parse_pps': '_sg_h264clock_parse_pps', '_skip_ref_pic_list_modification': '_sg_h264clock__skip_ref_pic_list_modification', '_skip_weight_list': '_sg_h264clock__skip_weight_list', '_skip_pred_weight_table': '_sg_h264clock__skip_pred_weight_table', '_parse_dec_ref_pic_marking': '_sg_h264clock__parse_dec_ref_pic_marking', 'SliceHeader': '_sg_h264clock_SliceHeader', '_validate_frame_num_progress': '_sg_h264clock__validate_frame_num_progress', '_parse_slice_from_rbsp': '_sg_h264clock__parse_slice_from_rbsp', 'parse_slice': '_sg_h264clock_parse_slice', '_slice_pps_id_from_rbsp': '_sg_h264clock__slice_pps_id_from_rbsp', '_slice_pps_id': '_sg_h264clock__slice_pps_id', 'H264Clock': '_sg_h264clock_H264Clock'}, 'media': {'hashlib': '_sg_media_hashlib', 'json': '_sg_media_json', 'os': '_sg_media_os', 'struct': '_sg_media_struct', 'time': '_sg_media_time', 'deque': '_sg_media_deque', 'dataclass': '_sg_media_dataclass', 'field': '_sg_media_field', 'Fraction': '_sg_media_Fraction', 'Path': '_sg_media_Path', 'H264Clock': '_sg_media_H264Clock', 'parse_adts': '_sg_media_parse_adts', 'AVTimelineTrace': '_sg_media_AVTimelineTrace', 'TSMux': '_sg_media_TSMux', 'nals': '_sg_media_nals', 'GridError': '_sg_media_GridError', 'Chunk': '_sg_media_Chunk', 'layout_facts': '_sg_media_layout_facts', 'parse_media': '_sg_media_parse_media', 'Bits': '_sg_media_Bits', 'sps_info': '_sg_media_sps_info', 'adts_info': '_sg_media_adts_info', 'MediaSink': '_sg_media_MediaSink'}, 'mpegts': {'struct': '_sg_mpegts_struct', 'Fraction': '_sg_mpegts_Fraction', 'parse_adts': '_sg_mpegts_parse_adts', 'GridError': '_sg_mpegts_GridError', 'PCR_INTERVAL_90K': '_sg_mpegts_PCR_INTERVAL_90K', 'PCR_MAX_RECOVERY_GAP_90K': '_sg_mpegts_PCR_MAX_RECOVERY_GAP_90K', 'nals': '_sg_mpegts_nals', 'has_nal': '_sg_mpegts_has_nal', 'crc_mpeg': '_sg_mpegts_crc_mpeg', 'pts_bytes': '_sg_mpegts_pts_bytes', 'TSMux': '_sg_mpegts_TSMux'}, 'parent': {'json': '_sg_parent_json', 'math': '_sg_parent_math', 'struct': '_sg_parent_struct', 'time': '_sg_parent_time', 'dataclass': '_sg_parent_dataclass', 'layout_facts': '_sg_parent_layout_facts', 'parse_media': '_sg_parent_parse_media', 'Continuity': '_sg_parent_Continuity', 'Cancelled': '_sg_parent_Cancelled', 'GridError': '_sg_parent_GridError', 'endpoint': '_sg_parent_endpoint', 'parent_packet': '_sg_parent_parent_packet', 'read_frame': '_sg_parent_read_frame', 'MEDIA_STALL_TIMEOUT': '_sg_parent_MEDIA_STALL_TIMEOUT', 'FAILOVER_BACKOFF_SECONDS': '_sg_parent_FAILOVER_BACKOFF_SECONDS', 'MAX_PARENT_ATTEMPTS_PER_OUTAGE': '_sg_parent_MAX_PARENT_ATTEMPTS_PER_OUTAGE', 'MAX_CENTER_REDISCOVERIES_PER_OUTAGE': '_sg_parent_MAX_CENTER_REDISCOVERIES_PER_OUTAGE', 'Parent': '_sg_parent_Parent', 'parse_parents': '_sg_parent_parse_parents', 'TRANSIENT': '_sg_parent_TRANSIENT', '_is_media_validation_error': '_sg_parent__is_media_validation_error', 'receive_media': '_sg_parent_receive_media'}, 'protocol': {'ipaddress': '_sg_protocol_ipaddress', 'socket': '_sg_protocol_socket', 'struct': '_sg_protocol_struct', 'threading': '_sg_protocol_threading', 'time': '_sg_protocol_time', 'dataclass': '_sg_protocol_dataclass', 'field': '_sg_protocol_field', 'GridError': '_sg_protocol_GridError', 'Cancelled': '_sg_protocol_Cancelled', 'endpoint': '_sg_protocol_endpoint', 'Frame': '_sg_protocol_Frame', 'gateway_packet': '_sg_protocol_gateway_packet', 'center_packet': '_sg_protocol_center_packet', 'parent_packet': '_sg_protocol_parent_packet', 'read_exact': '_sg_protocol_read_exact', 'read_frame': '_sg_protocol_read_frame', 'Network': '_sg_protocol_Network'}, 'quality': {'dataclass': '_sg_quality_dataclass', 're': '_sg_quality_re', 'GridError': '_sg_quality_GridError', 'GridProfile': '_sg_quality_GridProfile', '_GRID_PROFILES': '_sg_quality__GRID_PROFILES', '_LABEL': '_sg_quality__LABEL', 'profile_by_name': '_sg_quality_profile_by_name', 'profiles_from_viewpreset': '_sg_quality_profiles_from_viewpreset'}, 'recovery': {'hashlib': '_sg_recovery_hashlib', 'OrderedDict': '_sg_recovery_OrderedDict', 'GridError': '_sg_recovery_GridError', 'Continuity': '_sg_recovery_Continuity'}, 'startup': {'threading': '_sg_startup_threading', 'time': '_sg_startup_time', 'replace': '_sg_startup_replace', 'GridError': '_sg_startup_GridError', 'Cancelled': '_sg_startup_Cancelled', 'Network': '_sg_startup_Network', 'AttemptStop': '_sg_startup_AttemptStop', 'AttemptNetwork': '_sg_startup_AttemptNetwork', 'StartupStage': '_sg_startup_StartupStage', 'receive_startup': '_sg_startup_receive_startup'}, 'stream': {'threading': '_sg_stream_threading', 'time': '_sg_stream_time', 'logging': '_sg_stream_logging', 'math': '_sg_stream_math', 're': '_sg_stream_re', 'deque': '_sg_stream_deque', 'urlsplit': '_sg_stream_urlsplit', 'StreamError': '_sg_stream_StreamError', 'Stream': '_sg_stream_Stream', 'StreamIO': '_sg_stream_StreamIO', 'HTTP': '_sg_stream_HTTP', 'bootstrap': '_sg_stream_bootstrap', 'receive_startup': '_sg_stream_receive_startup', 'discover_parent': '_sg_stream_discover_parent', 'obtain_certificate': '_sg_stream_obtain_certificate', 'Diagnostics': '_sg_stream_Diagnostics', 'safe_error': '_sg_stream_safe_error', 'stop_reason': '_sg_stream_stop_reason', 'MediaSink': '_sg_stream_MediaSink', 'receive_media': '_sg_stream_receive_media', 'Cancelled': '_sg_stream_Cancelled', 'GridError': '_sg_stream_GridError', 'Network': '_sg_stream_Network', 'profile_by_name': '_sg_stream_profile_by_name', 'profiles_from_viewpreset': '_sg_stream_profiles_from_viewpreset', '_log': '_sg_stream__log', '_INITIAL_TRANSPORT_FAILURES': '_sg_stream__INITIAL_TRANSPORT_FAILURES', 'validate_media_output': '_sg_stream_validate_media_output', 'BoundedBuffer': '_sg_stream_BoundedBuffer', '_receive_attempt': '_sg_stream__receive_attempt', '_close_sink': '_sg_stream__close_sink', 'receive': '_sg_stream_receive', 'SoopGridReader': '_sg_stream_SoopGridReader', 'SoopGridStream': '_sg_stream_SoopGridStream', 'official_hls_plugin': '_sg_stream_official_hls_plugin', 'official_grid_profiles': '_sg_stream_official_grid_profiles', 'OfficialHLSFallback': '_sg_stream_OfficialHLSFallback', 'SoopAutoStream': '_sg_stream_SoopAutoStream'}, 'plugin': {'os': '_sg_plugin_os', 're': '_sg_plugin_re', 'logging': '_sg_plugin_logging', 'PluginError': '_sg_plugin_PluginError', 'Plugin': '_sg_plugin_Plugin', 'pluginargument': '_sg_plugin_pluginargument', 'pluginmatcher': '_sg_plugin_pluginmatcher', 'stream_sorting_filter': '_sg_plugin_stream_sorting_filter', 'Config': '_sg_plugin_Config', 'GridError': '_sg_plugin_GridError', 'OfficialHLSFallback': '_sg_plugin_OfficialHLSFallback', 'SoopAutoStream': '_sg_plugin_SoopAutoStream', 'SoopGridStream': '_sg_plugin_SoopGridStream', 'official_grid_profiles': '_sg_plugin_official_grid_profiles', 'official_hls_plugin': '_sg_plugin_official_hls_plugin', 'log': '_sg_plugin_log', '_GRID_ORIGINAL_RANK_ALIAS': '_sg_plugin__GRID_ORIGINAL_RANK_ALIAS', 'official_hls_streams': '_sg_plugin_official_hls_streams', 'SoopGridPlugin': '_sg_plugin_SoopGridPlugin', '__plugin__': '_sg_plugin___plugin__'}}
