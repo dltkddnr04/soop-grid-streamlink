@@ -23,7 +23,7 @@
 ```sh
 brew install streamlink
 mkdir -p "$HOME/Library/Application Support/streamlink/plugins"
-curl -fL 'https://raw.githubusercontent.com/integrated-recorder/source.soop/main/tests/streamlink-grid-poc/dist/soop_grid.py' \
+curl -fL 'https://raw.githubusercontent.com/integrated-recorder/soop-grid-streamlink/main/dist/soop_grid.py' \
   -o "$HOME/Library/Application Support/streamlink/plugins/soop_grid.py"
 ```
 
@@ -34,7 +34,7 @@ Streamlink를 설치한 뒤 사용자 데이터 디렉터리에 파일을 저장
 ```sh
 plugin_dir="${XDG_DATA_HOME:-$HOME/.local/share}/streamlink/plugins"
 mkdir -p "$plugin_dir"
-curl -fL 'https://raw.githubusercontent.com/integrated-recorder/source.soop/main/tests/streamlink-grid-poc/dist/soop_grid.py' \
+curl -fL 'https://raw.githubusercontent.com/integrated-recorder/soop-grid-streamlink/main/dist/soop_grid.py' \
   -o "$plugin_dir/soop_grid.py"
 ```
 
@@ -46,7 +46,7 @@ PowerShell에서 Streamlink를 설치한 뒤 다음을 실행합니다.
 $dir = Join-Path $env:APPDATA 'streamlink\plugins'
 New-Item -ItemType Directory -Force $dir | Out-Null
 Invoke-WebRequest `
-  'https://raw.githubusercontent.com/integrated-recorder/source.soop/main/tests/streamlink-grid-poc/dist/soop_grid.py' `
+  'https://raw.githubusercontent.com/integrated-recorder/soop-grid-streamlink/main/dist/soop_grid.py' `
   -OutFile (Join-Path $dir 'soop_grid.py')
 ```
 

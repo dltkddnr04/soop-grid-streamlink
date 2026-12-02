@@ -1,5 +1,7 @@
 # SOOP Native Grid — Streamlink 플러그인
 
+독립 Repository로 이전 중입니다. 이 저장소는 `integrated-recorder/source.soop`의 `tests/streamlink-grid-poc/`에서 `git-filter-repo`로 이력을 추출해 준비했습니다. 원본·추출 커밋 대응은 [이전 기록](docs/MIGRATION.md)과 [commit map](docs/ORIGINAL_COMMIT_MAP.tsv)을 참고하세요.
+
 **한국어** | [English](README.en.md)
 
 SOOP Native Grid 방송을 Streamlink에서 직접 수신하는 외부 Python 플러그인입니다. 별도의 SOOP Grid Agent나 Go 실행 파일 없이, 공식 Streamlink 플러그인 API를 사용해 H.264/AAC 미디어를 재인코딩하지 않고 MPEG-TS로 출력합니다.
@@ -86,7 +88,7 @@ streamlink 'https://play.sooplive.com/CHANNEL_ID/BNO' original -o recording.ts
 - [진단 자료 안내](docs/DIAGNOSTICS.md): 선택형 진단과 개인정보 취급
 - [Python 모듈 정본](soop_grid/), [Streamlink 진입점](plugins/soop_grid.py)
 
-이 Streamlink 플러그인은 같은 저장소의 Go 기반 Integrated Recorder Source Adapter와 별도 제품입니다. 운영 Adapter나 Core에 통합되어 있지 않습니다. 저장소 루트 README는 Go Adapter를 설명합니다.
+이 플러그인은 Integrated Recorder의 Go 기반 Source Adapter와 별도 제품이며 운영 Adapter나 Core에 통합되어 있지 않습니다.
 
 ## 라이선스
 

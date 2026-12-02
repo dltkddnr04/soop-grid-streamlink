@@ -1,5 +1,7 @@
 # SOOP Native Grid — Streamlink Plugin
 
+This repository is being separated as an independent project. Its history was extracted with `git-filter-repo` from `tests/streamlink-grid-poc/` in `integrated-recorder/source.soop`. See the [migration record](docs/MIGRATION.md) and [original-to-filtered commit map](docs/ORIGINAL_COMMIT_MAP.tsv).
+
 [한국어](README.md) | **English**
 
 An external Python plugin that receives SOOP Native Grid broadcasts through Streamlink. It uses Streamlink's public plugin API and outputs H.264/AAC as MPEG-TS without re-encoding. It does not require a SOOP Grid Agent or a Go executable.
@@ -79,7 +81,7 @@ See [limitations](docs/LIMITATIONS.md), the [pre-release static audit](docs/PRE_
 - [Research reports](docs/): failover, Multi-Parent, Cache-range analysis, and more
 - [Canonical Python modules](soop_grid/), [Streamlink entrypoint](plugins/soop_grid.py)
 
-This Streamlink plugin is separate from the Go-based Integrated Recorder Source Adapter in the same repository. It is not integrated into the production Adapter or Core. The repository root README describes the Go Adapter.
+This plugin is a separate project from Integrated Recorder’s Go-based Source Adapter. It is not integrated into the production Adapter or Core.
 
 ## License
 
