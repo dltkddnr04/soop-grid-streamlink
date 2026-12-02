@@ -1,6 +1,6 @@
 # SOOP Native Grid — Streamlink 플러그인
 
-독립 Repository로 이전 중입니다. 이 저장소는 `integrated-recorder/source.soop`의 `tests/streamlink-grid-poc/`에서 `git-filter-repo`로 이력을 추출해 준비했습니다. 원본·추출 커밋 대응은 [이전 기록](docs/MIGRATION.md)과 [commit map](docs/ORIGINAL_COMMIT_MAP.tsv)을 참고하세요.
+**Canonical 저장소:** [github.com/dltkddnr04/soop-grid-streamlink](https://github.com/dltkddnr04/soop-grid-streamlink). 이 프로젝트는 Integrated Recorder 생태계에서 시작했으며, `integrated-recorder/source.soop`의 `tests/streamlink-grid-poc/`에서 Git 이력을 보존해 분리했습니다. 원본·추출 커밋 대응은 [이전 기록](docs/MIGRATION.md)과 [commit map](docs/ORIGINAL_COMMIT_MAP.tsv)을 참고하세요.
 
 **한국어** | [English](README.en.md)
 

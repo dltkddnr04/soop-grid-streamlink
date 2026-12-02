@@ -1,6 +1,6 @@
 # SOOP Native Grid — Streamlink Plugin
 
-This repository is being separated as an independent project. Its history was extracted with `git-filter-repo` from `tests/streamlink-grid-poc/` in `integrated-recorder/source.soop`. See the [migration record](docs/MIGRATION.md) and [original-to-filtered commit map](docs/ORIGINAL_COMMIT_MAP.tsv).
+**Canonical repository:** [github.com/dltkddnr04/soop-grid-streamlink](https://github.com/dltkddnr04/soop-grid-streamlink). This project began in the Integrated Recorder ecosystem and was separated from `tests/streamlink-grid-poc/` in `integrated-recorder/source.soop` while preserving its relevant Git history. See the [migration record](docs/MIGRATION.md) and [original-to-filtered commit map](docs/ORIGINAL_COMMIT_MAP.tsv).
 
 [한국어](README.md) | **English**
 
