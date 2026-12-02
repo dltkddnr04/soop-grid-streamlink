@@ -314,11 +314,18 @@ def test_read_timeout_closes_running_worker():
 
 
 def test_backpressure_is_bounded_and_error_is_propagated():
+    emit_finished = threading.Event()
+
     def run(c, n, emit, report, stats):
-        emit(b"x" * 1024)
+        try:
+            emit(b"x" * 1024)
+        finally:
+            emit_finished.set()
 
     r = reader(run, timeout=0.03, capacity=188).open()
-    time.sleep(0.08)
+    assert emit_finished.wait(2)
+    r.thread.join(2)
+    assert not r.thread.is_alive()
     assert r.buffer.peak_bytes == 188
     assert len(r.read(1000)) == 188
     with pytest.raises(OSError, match="backpressure_timeout"):
