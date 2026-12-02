@@ -215,8 +215,9 @@ def _receive_attempt(config, network, emit, report, stats):
         def progress(event):
             if config.startup_retries and event == "parent_last_media_received":
                 sink.update_startup_readiness()
-            if sink.timeline_trace is not None:
-                sink.timeline_trace.control(event)
+            trace = getattr(sink, "timeline_trace", None)
+            if trace is not None:
+                trace.control(event)
             report(event)
 
         receive_media(
@@ -258,12 +259,12 @@ def _receive_attempt(config, network, emit, report, stats):
         try:
             validate_media_output(sink.stats)
         except BaseException as error:
-            trace = sink.timeline_trace
+            trace = getattr(sink, "timeline_trace", None)
             if trace is not None:
                 trace.close(validation="failed", error_code=safe_error(error))
             raise
         else:
-            trace = sink.timeline_trace
+            trace = getattr(sink, "timeline_trace", None)
             if trace is not None:
                 trace.close(validation="passed", error_code="none")
 
