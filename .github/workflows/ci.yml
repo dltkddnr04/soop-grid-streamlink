@@ -1,15 +1,13 @@
-name: SOOP Grid PoC
+name: SOOP Native Grid Streamlink
 
 on:
   pull_request:
     paths:
-      - "tests/streamlink-grid-poc/**"
-      - ".github/workflows/soop-grid-poc.yml"
+      - "**"
   push:
     branches: [main]
     paths:
-      - "tests/streamlink-grid-poc/**"
-      - ".github/workflows/soop-grid-poc.yml"
+      - "**"
 
 jobs:
   offline-tests:
@@ -21,7 +19,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     defaults:
       run:
-        working-directory: tests/streamlink-grid-poc
+        working-directory: .
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

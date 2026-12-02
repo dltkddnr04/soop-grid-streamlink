@@ -3,9 +3,9 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "soop-native-grid-poc"
+name = "soop-native-grid-streamlink"
 version = "0.1.0"
-description = "Standalone experimental SOOP native TCP Grid Streamlink plugin"
+description = "SOOP Native TCP Grid Streamlink plugin"
 requires-python = ">=3.10"
 dependencies = ["streamlink>=8.6.2,<9"]
 license = "AGPL-3.0-only"

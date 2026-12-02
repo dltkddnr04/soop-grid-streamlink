@@ -51,9 +51,13 @@ def _remaining_timeout(deadline, *, now=None):
     return remaining
 
 
-def _run(binary, args, deadline):
+def _run(binary, args, deadline, *, ffmpeg=True):
+    command = [str(binary)]
+    if ffmpeg:
+        command.extend(("-v", "error", "-nostdin"))
+    command.extend(map(str, args))
     result = subprocess.run(
-        [str(binary), "-v", "error", "-nostdin", *map(str, args)],
+        command,
         capture_output=True,
         timeout=_remaining_timeout(deadline),
     )

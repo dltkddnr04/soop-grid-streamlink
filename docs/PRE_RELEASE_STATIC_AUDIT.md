@@ -12,7 +12,7 @@ For current parser behavior and the remaining no-VUI/B-frame limitation, see
 
 **Audit date:** 2026-10-25 UTC
 **Audited HEAD:** `8b31e14120b5d9b09f48e9721a1ae5c229da8abe`
-**Scope:** `tests/streamlink-grid-poc/`, including modular Python sources, tests,
+**Scope:** repository root, including modular Python sources, tests,
 documentation, and generated `dist/soop_grid.py`.
 **Decision:** **BETA_GO_WITH_LIMITATIONS**
 

@@ -49,12 +49,11 @@ def test_offline_soak_frame_identity_rejects_decoder_failure(monkeypatch):
 
 
 def test_offline_soak_kills_child_at_global_deadline(tmp_path):
-    child = tmp_path / "slow-fixture-generator"
-    child.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(30)\n", encoding="utf-8")
-    child.chmod(0o755)
+    child = tmp_path / "slow_fixture_generator.py"
+    child.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
     started = time.monotonic()
     with pytest.raises(subprocess.TimeoutExpired):
-        _run(child, [], started + 0.05)
+        _run(sys.executable, [child], started + 0.05, ffmpeg=False)
     assert time.monotonic() - started < 2
 
 
