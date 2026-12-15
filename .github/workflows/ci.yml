@@ -36,6 +36,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ffmpeg
           ffprobe -version
+          echo SOOP_TEST_FFMPEG=/usr/bin/ffmpeg >> "$GITHUB_ENV"
+          echo SOOP_TEST_FFPROBE=/usr/bin/ffprobe >> "$GITHUB_ENV"
       - name: Install test environment
         run: python -m pip install -e ".[test]" "streamlink==8.6.2"
       - name: Verify clean Streamlink-only installation
@@ -55,6 +57,7 @@ jobs:
           "SOOP_GRID_CLEAN_PYTHON=$python" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
         if: runner.os == 'Windows'
       - name: Check generated one-file plugin
+        if: matrix.python == '3.12'
         run: python tools/build_singlefile.py --check
       - name: Run offline tests
         run: python -m pytest -q -rs
