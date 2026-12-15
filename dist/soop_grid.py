@@ -3923,7 +3923,7 @@ def _sg_gateway_obtain_certificate(network, session, report):
         network.release(sock)
 
 
-# Module: stream; source SHA-256: 7cc6cd3442735e057c146f12036d4ce006bc7204337c1316bf3d5a115b2c7db6
+# Module: stream; source SHA-256: 14c0e4d23a367f8768041e4459d43f0df1d46859e4573ad72529041b9b3392e8
 import threading as _sg_stream_threading
 import time as _sg_stream_time
 import logging as _sg_stream_logging
@@ -4290,6 +4290,8 @@ class _sg_stream_SoopGridReader(_sg_stream_StreamIO):
                 return len(data)
 
     def close(self):
+        if not hasattr(self, 'diagnostics'):
+            return super().close()
         with self._close_lock:
             if self.closed:
                 return
@@ -4323,7 +4325,7 @@ class _sg_stream_SoopGridReader(_sg_stream_StreamIO):
             self.diagnostics.event('reader', 'stream_output_incomplete')
             _sg_stream__log.error('Native Grid output closed before queued data was consumed (%s bytes)', discarded_bytes)
         self.stats['stream_output_bytes_drained'] = int(self.thread is not None and (not self.thread.is_alive()) and (not discarded_bytes) and (self.buffer.accepted_bytes > 0) and (self.stats.get('stream_reader_bytes', 0) == self.stats.get('stream_emit_bytes', 0)) and (self.stats.get('stream_emit_bytes', 0) == self.buffer.accepted_bytes))
-        self.stats['stream_output_drain_complete'] = int(self.diagnostics.reason in ('duration_limit', 'byte_limit') and (not discarded_bytes) and (self.stats.get('stream_reader_bytes', 0) == self.stats.get('stream_emit_bytes', 0)) and (self.stats.get('stream_emit_bytes', 0) == self.buffer.accepted_bytes))
+        self.stats['stream_output_drain_complete'] = int(self.diagnostics.reason in ('duration_limit', 'byte_limit') and self.stats['stream_output_bytes_drained'] and self.stats['reader_eof_observed'])
         self.stream.config.clear()
         if self.reader_state != 'shutdown_timeout':
             self.reader_state = 'closed'

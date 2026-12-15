@@ -480,6 +480,9 @@ class SoopGridReader(StreamIO):
                 return len(data)
 
     def close(self):
+        # IOBase finalization also runs if construction failed before open().
+        if not hasattr(self, "diagnostics"):
+            return super().close()
         with self._close_lock:
             if self.closed:
                 return
@@ -525,9 +528,8 @@ class SoopGridReader(StreamIO):
         )
         self.stats["stream_output_drain_complete"] = int(
             self.diagnostics.reason in ("duration_limit", "byte_limit")
-            and not discarded_bytes
-            and self.stats.get("stream_reader_bytes", 0) == self.stats.get("stream_emit_bytes", 0)
-            and self.stats.get("stream_emit_bytes", 0) == self.buffer.accepted_bytes
+            and self.stats["stream_output_bytes_drained"]
+            and self.stats["reader_eof_observed"]
         )
         self.stream.config.clear()
         if self.reader_state != "shutdown_timeout":
