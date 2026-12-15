@@ -637,13 +637,13 @@ class MediaSink:
                     receive_order=trace_order or 0,
                     fields={
                         "media_kind": "A",
-                        "timing_status": "mapped",
+                        "timing_status": "pending" if mapped_audio_pts is None else "mapped",
                         "sample_rate": audio.config.sample_rate,
                         "channels": audio.config.channels,
                         "object_type": audio.config.audio_object_type,
                         "access_units": audio.access_unit_count,
                         "core_samples": audio.core_samples,
-                        "pts_90k": round(float(mapped_audio_pts)),
+                        "pts_90k": mapped_audio_pts,
                     },
                 )
                 trace.timeline_sample(
@@ -652,7 +652,7 @@ class MediaSink:
                     raw_timestamp=chunk.timestamp,
                     kind="A",
                     arrival_ns=arrival_ns,
-                    pts=round(float(mapped_audio_pts)),
+                    pts=mapped_audio_pts,
                 )
         ts = b""
         video_for_emit = None

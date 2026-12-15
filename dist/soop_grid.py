@@ -2673,7 +2673,7 @@ class _sg_h264clock_H264Clock:
         return self._rescale(timestamp_100ns - self.origin_dts) + 90000
 
 
-# Module: media; source SHA-256: 2e76abe7f45133517cb3fb866fe365ef78139176109b8eedc4960a8513e498d2
+# Module: media; source SHA-256: 977e7820abb2c8d17e48bd6dc928e62b1cecf0fd15a35430a638f0fdd9193b3d
 import hashlib as _sg_media_hashlib
 import json as _sg_media_json
 import os as _sg_media_os
@@ -3132,8 +3132,8 @@ class _sg_media_MediaSink:
                 self.stats['audio'] = _sg_media_adts_info(chunk.payload, _parsed=audio)
             if trace_enabled:
                 mapped_audio_pts = self.video_clock.audio_pts(sample_clock_timestamp)
-                trace.mapped(receive_order=trace_order or 0, fields={'media_kind': 'A', 'timing_status': 'mapped', 'sample_rate': audio.config.sample_rate, 'channels': audio.config.channels, 'object_type': audio.config.audio_object_type, 'access_units': audio.access_unit_count, 'core_samples': audio.core_samples, 'pts_90k': round(float(mapped_audio_pts))})
-                trace.timeline_sample(receive_order=trace_order or 0, sequence=chunk.frame, raw_timestamp=chunk.timestamp, kind='A', arrival_ns=arrival_ns, pts=round(float(mapped_audio_pts)))
+                trace.mapped(receive_order=trace_order or 0, fields={'media_kind': 'A', 'timing_status': 'pending' if mapped_audio_pts is None else 'mapped', 'sample_rate': audio.config.sample_rate, 'channels': audio.config.channels, 'object_type': audio.config.audio_object_type, 'access_units': audio.access_unit_count, 'core_samples': audio.core_samples, 'pts_90k': mapped_audio_pts})
+                trace.timeline_sample(receive_order=trace_order or 0, sequence=chunk.frame, raw_timestamp=chunk.timestamp, kind='A', arrival_ns=arrival_ns, pts=mapped_audio_pts)
         ts = b''
         video_for_emit = None
         audio_for_emit = []
