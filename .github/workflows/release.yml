@@ -1,0 +1,59 @@
+name: Publish verified plugin
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: github.event.created && !github.event.deleted && !github.event.forced
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Require the tagged main commit, version and release notes
+        run: |
+          test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
+          python tools/release.py
+  tests:
+    needs: validate
+    uses: ./.github/workflows/ci.yml
+  publish:
+    needs: [validate, tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Rebuild twice and compare with versioned files
+        run: |
+          set -euo pipefail
+          python tools/build_singlefile.py --check
+          for i in 1 2; do
+            python tools/build_singlefile.py --output "$RUNNER_TEMP/$i/soop_grid.py"
+            cmp dist/soop_grid.py "$RUNNER_TEMP/$i/soop_grid.py"
+            cmp dist/SHA256SUMS "$RUNNER_TEMP/$i/SHA256SUMS"
+          done
+          cd dist && sha256sum -c SHA256SUMS
+      - name: Verify both staged assets before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/release.py --publish

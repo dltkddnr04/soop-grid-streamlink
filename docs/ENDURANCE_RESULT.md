@@ -1,5 +1,5 @@
 
-> [2026-12-15 · Beta candidate de63c589 · 2h Grid validation](NATIVE_CANDIDATE.md) — Stable NO-GO.
+> [2026-12-15 · 0.1.0 · de63c589 · 2h Grid validation](NATIVE_CANDIDATE.md)
 
 ## 2026-11-05 — current bundle live verification and Center negative reply fix
 

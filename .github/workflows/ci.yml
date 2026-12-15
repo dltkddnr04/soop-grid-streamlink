@@ -1,6 +1,7 @@
 name: SOOP Native Grid Streamlink
 
 on:
+  workflow_call:
   pull_request:
     paths:
       - "**"
@@ -11,6 +12,7 @@ on:
 
 jobs:
   offline-tests:
+    timeout-minutes: 110
     strategy:
       fail-fast: false
       matrix:
