@@ -421,9 +421,58 @@ def has_signaled_pcr_progression(ts):
     return bool(declared.intersection(progressing))
 
 
+def _windows_chunks(process, deadline):
+    # Anonymous Windows pipes cannot be selected. Only read available bytes,
+    # polling both handles so stderr cannot starve stdout or the deadline.
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    peek = ctypes.WinDLL("kernel32", use_last_error=True).PeekNamedPipe
+    peek.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.c_void_p,
+    ]
+    peek.restype = wintypes.BOOL
+    pipes = {p: msvcrt.get_osfhandle(p.fileno()) for p in (process.stdout, process.stderr)}
+    available = wintypes.DWORD()
+    while pipes:
+        remaining = _remaining(deadline)
+        progress = False
+        for pipe, handle in tuple(pipes.items()):
+            if not peek(handle, None, 0, None, ctypes.byref(available), None):
+                code = ctypes.get_last_error()
+                if code != 109:  # ERROR_BROKEN_PIPE is EOF.
+                    raise ctypes.WinError(code)
+                del pipes[pipe]
+            elif available.value:
+                progress = True
+                yield pipe, os.read(pipe.fileno(), min(65536, available.value))
+        if not progress and pipes:
+            time.sleep(min(remaining, 0.001))
+
+
+def _posix_chunks(process, deadline):
+    with selectors.DefaultSelector() as selector:
+        for pipe in (process.stdout, process.stderr):
+            os.set_blocking(pipe.fileno(), False)
+            selector.register(pipe, selectors.EVENT_READ)
+        while selector.get_map():
+            for key, _ in selector.select(min(0.2, _remaining(deadline))):
+                chunk = os.read(key.fd, 65536)
+                if not chunk:
+                    selector.unregister(key.fileobj)
+                    continue
+                yield key.fileobj, chunk
+
+
 def run_process(args, consume, deadline):
     """Drain both pipes concurrently, retain no payload/logs, and reap on every exit."""
-    if os.name != "posix":
+    if os.name not in ("posix", "nt"):
         raise ValidationError("validation_platform_unsupported")
     result = dict(exit_code=None, timed_out=False, launch_failed=False, diagnostic_lines=0)
     process = None
@@ -437,22 +486,14 @@ def run_process(args, consume, deadline):
             stderr=subprocess.PIPE,
             start_new_session=(os.name == "posix"),
         )
-        with selectors.DefaultSelector() as selector:
-            for pipe in (process.stdout, process.stderr):
-                os.set_blocking(pipe.fileno(), False)
-                selector.register(pipe, selectors.EVENT_READ)
-            while selector.get_map():
-                for key, _ in selector.select(min(0.2, _remaining(deadline))):
-                    chunk = os.read(key.fd, 65536)
-                    if not chunk:
-                        selector.unregister(key.fileobj)
-                        continue
-                    if key.fileobj is process.stdout:
-                        consume(chunk)
-                    else:
-                        result["diagnostic_lines"] += chunk.count(b"\n")
-                        diagnostic_tail = chunk[-1:]
-            result["exit_code"] = process.wait(timeout=_remaining(deadline))
+        chunks = _windows_chunks if os.name == "nt" else _posix_chunks
+        for pipe, chunk in chunks(process, deadline):
+            if pipe is process.stdout:
+                consume(chunk)
+            else:
+                result["diagnostic_lines"] += chunk.count(b"\n")
+                diagnostic_tail = chunk[-1:]
+        result["exit_code"] = process.wait(timeout=_remaining(deadline))
     except ValidationError as error:
         if str(error) != "validation_timeout":
             raise
@@ -662,7 +703,7 @@ def verify(path, ffprobe="ffprobe", ffmpeg="ffmpeg", timeout=1800, minimum_durat
     result = dict(verdict="fail", passed=False, failures=[], scope="structural_decode_and_timing_only")
     failures = result["failures"]
     try:
-        if os.name != "posix":
+        if os.name not in ("posix", "nt"):
             raise ValidationError("validation_platform_unsupported")
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValidationError("timeout_invalid")
