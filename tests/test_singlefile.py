@@ -32,7 +32,15 @@ def test_reproducible_build_and_no_runtime_loader(tmp_path):
     builder = load(ROOT / "tools" / "build_singlefile.py", "soop_builder_unit")
     first = builder.build().encode("utf-8")
     second = builder.build().encode("utf-8")
-    assert first == second == (ROOT / "dist" / "soop_grid.py").read_bytes()
+    import sys
+
+    assert first == second
+    published = (ROOT / "dist" / "soop_grid.py").read_bytes()
+    # ast.unparse formatting is version dependent. Pin literal release builds
+    # to CPython 3.12, and require AST parity on every supported runtime.
+    if sys.version_info[:2] == (3, 12):
+        assert first == published
+    assert ast.dump(ast.parse(first)) == ast.dump(ast.parse(published))
     assert hashlib.sha256(first).digest() == hashlib.sha256(second).digest()
     tree = ast.parse(first, feature_version=(3, 10))
     for node in ast.walk(tree):

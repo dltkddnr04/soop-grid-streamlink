@@ -77,10 +77,20 @@ class TSMux:
             return b""
         first_capacity = 176 if pcr is not None else 184
         packet_count = 1 + max(0, (length - first_capacity + 183) // 184)
-        output = bytearray(b"\xff" * (packet_count * 188))
+        output = bytearray(b"\xff") * (packet_count * 188)
+        cc = self.cc.get(pid, 0)
+        header = 0x47000010 | ((pid & 0x1FFF) << 8)
+        target = memoryview(output)
         offset = 0
         for packet_index in range(packet_count):
             base = packet_index * 188
+            # Interior packets have neither stuffing nor a PCR or unit start.
+            if 0 < packet_index < packet_count - 1:
+                struct.pack_into(">I", output, base, header | cc)
+                target[base + 4 : base + 188] = data[offset : offset + 184]
+                offset += 184
+                cc = (cc + 1) & 15
+                continue
             capacity = 176 if pcr is not None else 184
             n = min(length - offset, capacity)
             adapt = 8 if pcr is not None else 0
@@ -90,8 +100,8 @@ class TSMux:
             output[base] = 0x47
             output[base + 1] = ((pid >> 8) & 31) | (0x40 if start else 0)
             output[base + 2] = pid & 255
-            output[base + 3] = 0x10 | self.cc.get(pid, 0)
-            self.cc[pid] = (self.cc.get(pid, 0) + 1) & 15
+            output[base + 3] = 0x10 | cc
+            cc = (cc + 1) & 15
             pos = base + 4
             if adapt:
                 output[base + 3] |= 0x20
@@ -116,6 +126,7 @@ class TSMux:
             offset += n
             start = False
             pcr = None
+        self.cc[pid] = cc
         return bytes(output)
 
     def _validate_pcr_time(self, dts):

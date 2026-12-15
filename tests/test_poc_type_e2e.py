@@ -283,13 +283,13 @@ def test_poc_type_full_grid_parent_streamio_and_decode(
                 "h264",
                 "-show_frames",
                 "-show_entries",
-                "frame=coded_picture_number",
+                "frame=pkt_pos,coded_picture_number",
                 "-of",
                 "json",
                 source_path,
             )
         )["frames"]
-        display_rank = {int(row["coded_picture_number"]): rank for rank, row in enumerate(probe)}
+        display_rank = _display_order(probe)
         assert set(display_rank) == set(range(len(source_groups)))
     else:
         display_rank = dict(enumerate(range(len(source_groups))))
@@ -705,13 +705,13 @@ def test_poc_type_streamio_44100_stereo_aac_identity_and_decode(generated_poc_st
                 "h264",
                 "-show_frames",
                 "-show_entries",
-                "frame=coded_picture_number",
+                "frame=pkt_pos,coded_picture_number",
                 "-of",
                 "json",
                 source_path,
             )
         )["frames"]
-        display_rank = {int(frame["coded_picture_number"]): rank for rank, frame in enumerate(display_frames)}
+        display_rank = _display_order(display_frames)
         assert set(display_rank) == set(range(len(source_groups)))
     else:
         display_rank = dict(enumerate(range(len(source_groups))))
@@ -969,3 +969,14 @@ def test_mmco5_progressive_grid_composition_streamio_and_decode(encoded_mmco5_po
     actual_vcl = [unit for unit in nals(output_video.read_bytes()) if unit[0] & 31 in (1, 5)]
     assert actual_vcl == expected_vcl
     assert _video_decode_hashes(ffmpeg, ts_path) == _video_decode_hashes(ffmpeg, transformed_path)
+
+
+def _display_order(frames):
+    # Raw Annex B packet positions give decode order, while FFprobe returns
+    # decoded frames in display order. Cross-check older probes when possible.
+    positions = [int(frame["pkt_pos"]) for frame in frames]
+    assert len(set(positions)) == len(positions) and min(positions) >= 0
+    result = dict(enumerate(sorted(range(len(positions)), key=positions.__getitem__)))
+    if all("coded_picture_number" in frame for frame in frames):
+        assert result == {int(frame["coded_picture_number"]): i for i, frame in enumerate(frames)}
+    return result

@@ -56,7 +56,20 @@ class Linker(ast.NodeTransformer):
     def global_name(self, name):
         if name not in self.names or any(name in scope for scope in self.comp_locals):
             return name
-        symbol = self.scopes[-1].lookup(name)
+        scope = self.scopes[-1]
+        try:
+            symbol = scope.lookup(name)
+        except KeyError:
+            # Python 3.14 deferred class annotations have a separate scope.
+            # Only remap if every matching annotation resolves globally.
+            refs = [
+                child.lookup(name)
+                for child in scope.get_children()
+                if child.get_type() == "annotation" and name in child.get_identifiers()
+            ]
+            if refs and all(ref.is_global() for ref in refs):
+                return self.names[name]
+            raise
         if len(self.scopes) == 1 or symbol.is_global():
             return self.names[name]
         return name

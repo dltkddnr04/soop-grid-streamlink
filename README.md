@@ -1,5 +1,8 @@
 # SOOP Native Grid — Streamlink 플러그인
 
+> [2026-12-15 · 0.1.0 · de63c589 · 2h Grid validation](docs/NATIVE_CANDIDATE.md)
+
+
 **Canonical 저장소:** [github.com/dltkddnr04/soop-grid-streamlink](https://github.com/dltkddnr04/soop-grid-streamlink). 이 프로젝트는 Integrated Recorder 생태계에서 시작했으며, `integrated-recorder/source.soop`의 `tests/streamlink-grid-poc/`에서 Git 이력을 보존해 분리했습니다. 원본·추출 커밋 대응은 [이전 기록](docs/MIGRATION.md)과 [commit map](docs/ORIGINAL_COMMIT_MAP.tsv)을 참고하세요.
 
 **한국어** | [English](README.en.md)
@@ -8,7 +11,9 @@ SOOP Native Grid 방송을 Streamlink에서 직접 수신하는 외부 Python �
 
 ## 상태
 
-**Experimental/Beta 플러그인 — Stable Candidate 검증 완료, 정식 Stable release 아님.** Linux/Python 3.12/Streamlink 8.6.2에서 번들 `30ea7bd2…`로 600초 원본 대조 A/V 검증, 7,200.986초 Grid-only 수신, 2시간 이벤트 비교, 그리고 실제 StreamIO 소비 경로를 포함한 Parent 소켓 종료 3회 복구를 통과했습니다. 검증한 H.264/AAC 구간의 원본→PES payload identity, POC–PTS, TS 및 자연 EOF/drain도 확인했습니다. 시험 수치와 범위는 [Stable Candidate 검증 보고서](docs/STABLE_CANDIDATE_VALIDATION.md)에 있습니다. 자연 발생 서버 장애, 전체 인터넷 단절, 모든 방송·코덱 조합, 임의 콘텐츠의 지각적 립싱크 및 Cyneti 같이보기 호환성은 검증하지 않았습니다. 모든 방송에서의 무손실 동작을 보장하지 않습니다.
+[SOOP Native Grid 0.1.0](https://github.com/dltkddnr04/soop-grid-streamlink/releases/tag/v0.1.0) · [SHA-256](dist/SHA256SUMS)
+
+이전 검증 이력은 [검증 보고서](docs/STABLE_CANDIDATE_VALIDATION.md)에 보존했습니다.
 
 ## 주요 기능
 
@@ -84,7 +89,7 @@ streamlink 'https://play.sooplive.com/CHANNEL_ID/BNO' original -o recording.ts
 - [Failover 최적화 기록](docs/FAST_FAILOVER_OPTIMIZATION.md): 장애 감지·Cache 복구 구현과 이전 측정치
 - [Multi-Parent 가능성 조사](docs/MULTIPARENT_PROTOCOL_FEASIBILITY.md): 동일 Endpoint 동시 수신 관측 및 선택 수신의 한계; Active-Active 기능은 아님
 - [Cache 범위 REA 분석](docs/GRID_CACHE_RANGE_REA.md): 분석된 클라이언트에서 명시적 종료 프레임 제어가 입증되지 않았다는 정적 분석
-- [정적 사전 감사](docs/PRE_RELEASE_STATIC_AUDIT.md): Beta 배포 제한 및 오프라인 검사
+- [정적 사전 감사](docs/PRE_RELEASE_STATIC_AUDIT.md): 당시 배포 제한 및 오프라인 검사
 - [진단 자료 안내](docs/DIAGNOSTICS.md): 선택형 진단과 개인정보 취급
 - [Python 모듈 정본](soop_grid/), [Streamlink 진입점](plugins/soop_grid.py)
 

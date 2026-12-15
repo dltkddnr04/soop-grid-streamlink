@@ -1,5 +1,8 @@
 # SOOP Native Grid — Streamlink Plugin
 
+> [2026-12-15 · 0.1.0 · de63c589 · 2h Grid validation](docs/NATIVE_CANDIDATE.md)
+
+
 **Canonical repository:** [github.com/dltkddnr04/soop-grid-streamlink](https://github.com/dltkddnr04/soop-grid-streamlink). This project began in the Integrated Recorder ecosystem and was separated from `tests/streamlink-grid-poc/` in `integrated-recorder/source.soop` while preserving its relevant Git history. See the [migration record](docs/MIGRATION.md) and [original-to-filtered commit map](docs/ORIGINAL_COMMIT_MAP.tsv).
 
 [한국어](README.md) | **English**
@@ -8,7 +11,9 @@ An external Python plugin that receives SOOP Native Grid broadcasts through Stre
 
 ## Status
 
-This remains an **Experimental/Beta** plugin; Stable Candidate validation is complete, but no Stable release is being declared. Bundle `30ea7bd2…` passed source-matched 600-second A/V validation, a 7,200.986-second Grid-only run, two-hour event comparison, and three controlled Parent socket-close recoveries through the actual StreamIO consumer/EOF/drain path on Linux, Python 3.12, and Streamlink 8.6.2. The [Stable Candidate report](docs/STABLE_CANDIDATE_VALIDATION.md) records measurements and scope. Natural server failures, total Internet outage, every broadcast/codec configuration, perceptual lip-sync on arbitrary content, and Cyneti co-viewing compatibility remain unverified.
+[SOOP Native Grid 0.1.0](https://github.com/dltkddnr04/soop-grid-streamlink/releases/tag/v0.1.0) · [SHA-256](dist/SHA256SUMS)
+
+See [historical validation](docs/STABLE_CANDIDATE_VALIDATION.md) for earlier builds.
 
 ## Features
 

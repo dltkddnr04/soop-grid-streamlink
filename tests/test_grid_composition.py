@@ -191,3 +191,25 @@ def test_production_preserves_low_delay_hrd_restriction():
     with pytest.raises(GridError, match="h264_hrd_low_delay_timing_unsupported"):
         clock.inspect(payload, 50_000_000, 0)
     assert clock.origin_dts is None and not clock.sps
+
+
+def test_audio_before_idr_with_trace_preserves_output(tmp_path):
+    import json
+    from test_audio_audit import header
+
+    def run(directory):
+        output = []
+        sink = MediaSink(output.append, synchronize_startup=True, diagnostics_dir=directory)
+        sink.add(Frame(0xC748, media_body(header() + b"\0", "A", 1, 49_900_000)))
+        sink.add(Frame(0xC748, media_body(parse_media(video()).payload, "I", 2, 50_000_000)))
+        sink.close()
+        if directory:
+            trace = sink.timeline_trace
+            trace.close()
+            events = [json.loads(line) for line in trace.path.read_text().splitlines()]
+            assert any(e.get("timing_status") == "pending" and "pts_90k" not in e for e in events)
+            assert any(e["event"] == "pending_audio_flushed" and "pts_90k" in e for e in events)
+        assert sink.stats["audio_output_access_units"] == 1
+        return output
+
+    assert run(None) == run(tmp_path)

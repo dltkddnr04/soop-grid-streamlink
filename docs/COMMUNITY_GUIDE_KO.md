@@ -2,7 +2,7 @@
 
 [프로젝트 소개 및 빠른 시작](../README.md) | [English](../README.en.md)
 
-이 문서는 `soop_grid.py` 설치, Streamlink 실행, 오류 확인 방법을 설명합니다. 플러그인은 **Experimental/Beta**입니다. 실제 검증 범위와 미검증 항목을 확인한 뒤 사용하세요.
+이 문서는 `soop_grid.py` 설치, Streamlink 실행, 오류 확인 방법을 설명합니다. 실제 검증 범위와 미검증 항목을 확인한 뒤 사용하세요.
 
 ## 1. 설치 환경
 
@@ -222,7 +222,7 @@ ffmpeg -v warning -xerror -i recording.ts \
 
 ## 10. 지원 범위와 알려진 제약
 
-- 프로젝트는 Experimental/Beta입니다. 최신 `400f028e…` 번들로 30분 Grid-only 녹화를 완료하고 전체 H.264/AAC 디코딩과 TS·타임스탬프 검사를 통과했습니다. 해당 방송은 B-frame이 없었습니다. 이전 번들의 별도 30분 녹화에서는 B-frame이 포함된 스트림의 재정렬을 검증했지만, 이를 최신 번들의 동일 빌드 실증으로 표현하지 않습니다. Grid composition 모델은 원본 캡처에서 오프라인 재생 검증됐으며, 실제 POC/PTS 모순은 계속 거부합니다. 지각적 A/V 동기와 반복적인 자연 장애 복구는 입증되지 않았습니다. 상세 수치는 [최신 30분 검증 보고서](LIVE_VALIDATION_30M_20261028.md)와 [시간축 분석](TIMELINE_MODEL_FIELD_VALIDATION_20261028.md)을 참고하세요.
+- 이전 `400f028e…` 번들로 30분 Grid-only 녹화를 완료하고 전체 H.264/AAC 디코딩과 TS·타임스탬프 검사를 통과했습니다. 해당 방송은 B-frame이 없었습니다. 이전 번들의 별도 30분 녹화에서는 B-frame이 포함된 스트림의 재정렬을 검증했지만, 이를 최신 번들의 동일 빌드 실증으로 표현하지 않습니다. Grid composition 모델은 원본 캡처에서 오프라인 재생 검증됐으며, 실제 POC/PTS 모순은 계속 거부합니다. 지각적 A/V 동기와 반복적인 자연 장애 복구는 입증되지 않았습니다. 상세 수치는 [최신 30분 검증 보고서](LIVE_VALIDATION_30M_20261028.md)와 [시간축 분석](TIMELINE_MODEL_FIELD_VALIDATION_20261028.md)을 참고하세요.
 - 약 600초 실제 녹화에서 1080p60 H.264/AAC 전체 디코딩을 확인했습니다. 이는 모든 방송의 해상도·프레임률 보장이 아닙니다.
 - 별도의 한 세션에서 클라이언트가 소유한 Parent TCP 소켓을 세 차례 닫고, 서로 다른 Parent Endpoint로 재연결하여 매번 Cache Overlap의 SHA-256 일치와 출력 연속성을 확인했습니다. 자연 발생 원격 장애의 장기간 반복 검증이나 독립 장애 도메인을 보장하지 않습니다.
 - 복구는 단일 활성 Parent를 사용합니다. Multi-Parent 동시 수신은 지원하지 않습니다.

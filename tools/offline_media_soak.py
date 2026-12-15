@@ -458,7 +458,7 @@ def run(
                         "h264",
                         "-show_frames",
                         "-show_entries",
-                        "frame=coded_picture_number,pict_type",
+                        "frame=pkt_pos,coded_picture_number,pict_type",
                         "-of",
                         "json",
                         str(timeline_video_path),
@@ -468,7 +468,18 @@ def run(
                     check=True,
                 )
                 frame_rows = json.loads(probe.stdout)["frames"]
-                display_rank = {int(row["coded_picture_number"]): rank for rank, row in enumerate(frame_rows)}
+                positions = [int(row["pkt_pos"]) for row in frame_rows]
+                if (
+                    len(set(positions)) != video_frames_expected
+                    or len(positions) != video_frames_expected
+                    or min(positions) < 0
+                ):
+                    raise ValueError("generated_bframe_position_invalid")
+                display_rank = dict(enumerate(sorted(range(len(positions)), key=positions.__getitem__)))
+                if all("coded_picture_number" in row for row in frame_rows) and display_rank != {
+                    int(row["coded_picture_number"]): i for i, row in enumerate(frame_rows)
+                }:
+                    raise ValueError("generated_bframe_order_conflict")
                 if set(display_rank) != set(range(video_frames_expected)):
                     raise ValueError("generated_bframe_order_unverified")
                 b_picture_count += sum(row.get("pict_type") == "B" for row in frame_rows)

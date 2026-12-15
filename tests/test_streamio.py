@@ -638,3 +638,27 @@ def test_user_cancel_preserves_cancellation_reason_with_queued_output():
     assert output.stats["stream_output_drain_complete"] == 0
     output.close()
     assert output.stats["stream_output_discarded_bytes"] == len(payload)
+
+
+def test_exact_last_read_does_not_imply_eof_was_observed():
+    payload = b"\x47" + b"x" * 187
+
+    def run(config, network, emit, report, stats):
+        emit(payload)
+        stats["stop_reason"] = "duration_limit"
+
+        stats["stream_emit_bytes"] = len(payload)
+
+    output = reader(run, timeout=1, capacity=376).open()
+    output.thread.join(1)
+    assert output.read(len(payload)) == payload
+    output.close()
+    assert output.stats["stream_output_bytes_drained"] == 1
+    assert output.stats["reader_eof_observed"] == 0
+    assert output.stats["stream_output_drain_complete"] == 0
+
+
+def test_finalization_after_partial_reader_construction():
+    instance = SoopGridReader.__new__(SoopGridReader)
+    instance.close()
+    assert instance.closed
