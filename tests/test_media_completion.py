@@ -169,3 +169,17 @@ def test_grid_rescale_matches_fraction_for_signed_ties_and_large_timestamps():
     for base in (0, 2**33, 2**63, -(2**63)):
         for value in range(base - 1000, base + 1001):
             assert H264Clock._rescale(value) == round(Fraction(value * 90000, 10000000))
+
+
+@pytest.mark.parametrize("groups,expected", [(8, "consistent"), (7, "incomplete")])
+def test_capture_cut_between_half_second_grid_audio_messages(groups, expected):
+    # 4.33s video. A duration cut can leave 0.234s of video after the
+    # last whole 512ms message, but a missing additional message must fail.
+    sink = MediaSink(lambda _: None)
+    sink.audio_config = SimpleNamespace(sample_rate=48000)
+    for i in range(130):
+        sink._record_output(b"T" * 188, video=(b"v", {"pts": i * 3000, "decoder_prefix": b""}))
+    for i in range(groups):
+        sink._record_output(b"T" * 188, audio=[(b"a", 24, 24576, Fraction(i * 46080))])
+    sink.close()
+    assert sink.stats["av_track_span_status"] == expected

@@ -2673,7 +2673,7 @@ class _sg_h264clock_H264Clock:
         return self._rescale(timestamp_100ns - self.origin_dts) + 90000
 
 
-# Module: media; source SHA-256: 1d682d89cb39041a8a9fb0620f6285d6b2adfe635537182e1be734e257abbaa5
+# Module: media; source SHA-256: 2e76abe7f45133517cb3fb866fe365ef78139176109b8eedc4960a8513e498d2
 import hashlib as _sg_media_hashlib
 import json as _sg_media_json
 import os as _sg_media_os
@@ -2894,6 +2894,7 @@ class _sg_media_MediaSink:
         self.video_output_hash = _sg_media_hashlib.sha256()
         self.audio_output_hash = _sg_media_hashlib.sha256()
         self.video_output_pts_window = _sg_media_deque(maxlen=32)
+        self.audio_message_steps = _sg_media_deque(maxlen=32)
         self.last_frame = None
         try:
             if self.path:
@@ -2953,6 +2954,7 @@ class _sg_media_MediaSink:
             self.stats['audio_output_first_pts_90k'] = min(start, self.stats.get('audio_output_first_pts_90k', start))
             self.stats['audio_output_end_pts_90k'] = max(end, self.stats.get('audio_output_end_pts_90k', end))
             self.stats['audio_output_last_packet_duration_90k'] = max(0, end - start)
+            self.audio_message_steps.append(max(0, end - start))
             if trace_enabled:
                 trace.emitted(receive_order=receive_order or 0, kind='A', pts=start)
 
@@ -3181,10 +3183,8 @@ class _sg_media_MediaSink:
         video_pts = tuple(sorted(set(self.video_output_pts_window)))
         video_steps = sorted((right - left for left, right in zip(video_pts, video_pts[1:], strict=False) if right > left))
         video_step = video_steps[len(video_steps) // 2] if video_steps else 0
-        audio_step = 0
-        if self.audio_config is not None and self.stats.get('audio_output_access_units'):
-            rate = self.audio_config.sample_rate
-            audio_step = (1024 * 90000 + rate - 1) // rate
+        steps = sorted(self.audio_message_steps)
+        audio_step = min(steps[len(steps) // 2], 46080) if steps else 0
         return (video_step, audio_step)
 
     def _preroll_start_matches(self, video_start, audio_start, edge):
@@ -3229,6 +3229,9 @@ class _sg_media_MediaSink:
             video_window_end = video_end + video_step
             windows_overlap = video_start <= audio_end and audio_start <= video_window_end
             edge = max(video_step, audio_step)
+            rate = self.audio_config.sample_rate
+            precision = max(video_step, (1024 * 90000 + rate - 1) // rate)
+            self.stats['av_edges_within_frame'] = int(abs(video_start - audio_start) <= precision and abs(video_window_end - audio_end) <= precision)
             delta = video_duration - audio_duration
             self.stats['av_output_coverage_delta_90k'] = delta
             self.stats['av_output_coverage_edge_90k'] = edge

@@ -272,6 +272,7 @@ class MediaSink:
         self.video_output_hash = hashlib.sha256()
         self.audio_output_hash = hashlib.sha256()
         self.video_output_pts_window = deque(maxlen=32)
+        self.audio_message_steps = deque(maxlen=32)
         self.last_frame = None
         try:
             if self.path:
@@ -353,6 +354,7 @@ class MediaSink:
             )
             self.stats["audio_output_end_pts_90k"] = max(end, self.stats.get("audio_output_end_pts_90k", end))
             self.stats["audio_output_last_packet_duration_90k"] = max(0, end - start)
+            self.audio_message_steps.append(max(0, end - start))
             if trace_enabled:
                 trace.emitted(
                     receive_order=receive_order or 0,
@@ -752,11 +754,11 @@ class MediaSink:
             right - left for left, right in zip(video_pts, video_pts[1:], strict=False) if right > left
         )
         video_step = video_steps[len(video_steps) // 2] if video_steps else 0
-        # ADTS transport grouping does not change the coded AAC frame duration.
-        audio_step = 0
-        if self.audio_config is not None and self.stats.get("audio_output_access_units"):
-            rate = self.audio_config.sample_rate
-            audio_step = (1024 * 90000 + rate - 1) // rate
+        # A capture can stop between whole Grid messages. A single AAC AU
+        # understates that uncertainty. Bound the median by the observed
+        # 24-AU / 48 kHz cadence even for oversized bundles.
+        steps = sorted(self.audio_message_steps)
+        audio_step = min(steps[len(steps) // 2], 46_080) if steps else 0
         return video_step, audio_step
 
     def _preroll_start_matches(self, video_start, audio_start, edge):
@@ -844,6 +846,13 @@ class MediaSink:
             # proof. Grid/HRD epoch semantics and external capture boundaries
             # are not established by these counters.
             edge = max(video_step, audio_step)
+            # Separate coded-frame alignment from transport cut tolerance.
+            # Neither proves whether media existed before the first message.
+            rate = self.audio_config.sample_rate
+            precision = max(video_step, (1024 * 90000 + rate - 1) // rate)
+            self.stats["av_edges_within_frame"] = int(
+                abs(video_start - audio_start) <= precision and abs(video_window_end - audio_end) <= precision
+            )
             delta = video_duration - audio_duration
             self.stats["av_output_coverage_delta_90k"] = delta
             self.stats["av_output_coverage_edge_90k"] = edge
