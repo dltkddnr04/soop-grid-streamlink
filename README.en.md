@@ -1,5 +1,8 @@
 # SOOP Native Grid — Streamlink Plugin
 
+> [2026-12-15 · Beta candidate de63c589 · 2h Grid validation](docs/NATIVE_CANDIDATE.md) — Stable NO-GO.
+
+
 **Canonical repository:** [github.com/dltkddnr04/soop-grid-streamlink](https://github.com/dltkddnr04/soop-grid-streamlink). This project began in the Integrated Recorder ecosystem and was separated from `tests/streamlink-grid-poc/` in `integrated-recorder/source.soop` while preserving its relevant Git history. See the [migration record](docs/MIGRATION.md) and [original-to-filtered commit map](docs/ORIGINAL_COMMIT_MAP.tsv).
 
 [한국어](README.md) | **English**

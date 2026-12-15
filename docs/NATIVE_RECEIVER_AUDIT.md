@@ -1,9 +1,11 @@
+> 아래 결과는 초기 2c28b0a 실험이다. 단일 AU 허용 경계는 실측 회귀로 철회했다. [후속 검증](NATIVE_CANDIDATE.md)을 참조한다.
+
 # 자체 수신기 오프라인 감사
 
 기준 af2b7d8426373c5ce765da86bcd45a9a0fcf780f, 변경 2c28b0a.
 Ubuntu x86-64, 사용 가능 CPU 4개, Python 3.12, Streamlink 8.6.2, FFmpeg 9.0.2.
 SOOP_TEST_FFMPEG에 libx264 지원 실행 파일을 지정하고 저장소 루트에서 실행한다.
-기준 측정에는 PYTHONPATH만 기준 체크아웃으로 바꾸고 같은 실험 스크립트를 사용한다.
+기준 체크아웃의 tools에 동일한 벤치마크를 복사하고 해당 루트에서 실행한다. offline_media_soak가 자체 루트를 검색 경로 맨 앞에 넣으므로 PYTHONPATH만 바꾸면 비교가 무효가 된다.
 
 ```sh
 PYTHONPATH=. python tools/benchmark_native.py
