@@ -1371,7 +1371,9 @@ class H264Clock:
 
     @staticmethod
     def _rescale(timestamp_100ns):
-        return round(Fraction(timestamp_100ns * 90_000, 10_000_000))
+        # Exact 100 ns to 90 kHz conversion, including negative ties to even.
+        ticks, remainder = divmod(timestamp_100ns * 9, 1000)
+        return ticks + (remainder > 500 or (remainder == 500 and ticks % 2))
 
     def audio_pts(self, timestamp_100ns):
         if self.origin_dts is None:

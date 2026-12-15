@@ -1434,7 +1434,7 @@ def _sg_bootstrap_bootstrap(config, report, http_factory=_sg_bootstrap_HTTP):
             http.close()
 
 
-# Module: mpegts; source SHA-256: 9dbc51f4a5394983ac0b3e4dc0df16f3437cf1c4cea58e8f0403f195369a29fb
+# Module: mpegts; source SHA-256: c8046ecf5926d4323e277d9881672dcf6c65751d169db98eb6a29772c672e33e
 import struct as _sg_mpegts_struct
 from fractions import Fraction as _sg_mpegts_Fraction
 _sg_mpegts_parse_adts = _sg_aac_parse_adts
@@ -1491,10 +1491,19 @@ class _sg_mpegts_TSMux:
             return b''
         first_capacity = 176 if pcr is not None else 184
         packet_count = 1 + max(0, (length - first_capacity + 183) // 184)
-        output = bytearray(b'\xff' * (packet_count * 188))
+        output = bytearray(b'\xff') * (packet_count * 188)
+        cc = self.cc.get(pid, 0)
+        header = 1191182352 | (pid & 8191) << 8
+        target = memoryview(output)
         offset = 0
         for packet_index in range(packet_count):
             base = packet_index * 188
+            if 0 < packet_index < packet_count - 1:
+                _sg_mpegts_struct.pack_into('>I', output, base, header | cc)
+                target[base + 4:base + 188] = data[offset:offset + 184]
+                offset += 184
+                cc = cc + 1 & 15
+                continue
             capacity = 176 if pcr is not None else 184
             n = min(length - offset, capacity)
             adapt = 8 if pcr is not None else 0
@@ -1503,8 +1512,8 @@ class _sg_mpegts_TSMux:
             output[base] = 71
             output[base + 1] = pid >> 8 & 31 | (64 if start else 0)
             output[base + 2] = pid & 255
-            output[base + 3] = 16 | self.cc.get(pid, 0)
-            self.cc[pid] = self.cc.get(pid, 0) + 1 & 15
+            output[base + 3] = 16 | cc
+            cc = cc + 1 & 15
             pos = base + 4
             if adapt:
                 output[base + 3] |= 32
@@ -1519,6 +1528,7 @@ class _sg_mpegts_TSMux:
             offset += n
             start = False
             pcr = None
+        self.cc[pid] = cc
         return bytes(output)
 
     def _validate_pcr_time(self, dts):
@@ -1665,7 +1675,7 @@ class _sg_mpegts_TSMux:
         return out + self._pes(video, pts, payload, pcr=pts if video else None)
 
 
-# Module: h264clock; source SHA-256: cd163c70a27b6335071a01f2a64cce05813391508fe09bd80bb463852394e973
+# Module: h264clock; source SHA-256: 5126ba8b5bb311b3e93014fe466331041e549c97c40834653540930a8e8a54b3
 from collections import deque as _sg_h264clock_deque
 from copy import copy as _sg_h264clock_copy
 from dataclasses import dataclass as _sg_h264clock_dataclass
@@ -2654,7 +2664,8 @@ class _sg_h264clock_H264Clock:
 
     @staticmethod
     def _rescale(timestamp_100ns):
-        return round(_sg_h264clock_Fraction(timestamp_100ns * 90000, 10000000))
+        ticks, remainder = divmod(timestamp_100ns * 9, 1000)
+        return ticks + (remainder > 500 or (remainder == 500 and ticks % 2))
 
     def audio_pts(self, timestamp_100ns):
         if self.origin_dts is None:
@@ -2662,7 +2673,7 @@ class _sg_h264clock_H264Clock:
         return self._rescale(timestamp_100ns - self.origin_dts) + 90000
 
 
-# Module: media; source SHA-256: b6a2eea20f035d43702dc408d8eee398bfc0ce953c7c8221a68ce76136507fc7
+# Module: media; source SHA-256: 1d682d89cb39041a8a9fb0620f6285d6b2adfe635537182e1be734e257abbaa5
 import hashlib as _sg_media_hashlib
 import json as _sg_media_json
 import os as _sg_media_os
@@ -2883,7 +2894,6 @@ class _sg_media_MediaSink:
         self.video_output_hash = _sg_media_hashlib.sha256()
         self.audio_output_hash = _sg_media_hashlib.sha256()
         self.video_output_pts_window = _sg_media_deque(maxlen=32)
-        self.audio_output_group_duration_window = _sg_media_deque(maxlen=32)
         self.last_frame = None
         try:
             if self.path:
@@ -2943,7 +2953,6 @@ class _sg_media_MediaSink:
             self.stats['audio_output_first_pts_90k'] = min(start, self.stats.get('audio_output_first_pts_90k', start))
             self.stats['audio_output_end_pts_90k'] = max(end, self.stats.get('audio_output_end_pts_90k', end))
             self.stats['audio_output_last_packet_duration_90k'] = max(0, end - start)
-            self.audio_output_group_duration_window.append(max(0, end - start))
             if trace_enabled:
                 trace.emitted(receive_order=receive_order or 0, kind='A', pts=start)
 
@@ -3172,9 +3181,11 @@ class _sg_media_MediaSink:
         video_pts = tuple(sorted(set(self.video_output_pts_window)))
         video_steps = sorted((right - left for left, right in zip(video_pts, video_pts[1:], strict=False) if right > left))
         video_step = video_steps[len(video_steps) // 2] if video_steps else 0
-        audio_group_steps = sorted(self.audio_output_group_duration_window)
-        audio_group_step = audio_group_steps[len(audio_group_steps) // 2] if audio_group_steps else 0
-        return (video_step, audio_group_step)
+        audio_step = 0
+        if self.audio_config is not None and self.stats.get('audio_output_access_units'):
+            rate = self.audio_config.sample_rate
+            audio_step = (1024 * 90000 + rate - 1) // rate
+        return (video_step, audio_step)
 
     def _preroll_start_matches(self, video_start, audio_start, edge):
         preroll_start = self.first_discarded_vcl_timestamp
@@ -3203,7 +3214,7 @@ class _sg_media_MediaSink:
 
     def update_coverage(self):
         """Refresh the existing boundary check without closing or emitting media."""
-        video_step, audio_group_step = self._output_steps()
+        video_step, audio_step = self._output_steps()
         video_duration = self.stats.get('video_output_end_pts_90k', 0) - self.stats.get('video_output_first_pts_90k', 0) + video_step
         audio_duration = self.stats.get('audio_output_end_pts_90k', 0) - self.stats.get('audio_output_first_pts_90k', 0)
         if not self.stats['video_output_frames'] or not self.stats['audio_output_access_units']:
@@ -3217,7 +3228,7 @@ class _sg_media_MediaSink:
             audio_end = self.stats.get('audio_output_end_pts_90k', 0)
             video_window_end = video_end + video_step
             windows_overlap = video_start <= audio_end and audio_start <= video_window_end
-            edge = max(video_step, audio_group_step)
+            edge = max(video_step, audio_step)
             delta = video_duration - audio_duration
             self.stats['av_output_coverage_delta_90k'] = delta
             self.stats['av_output_coverage_edge_90k'] = edge
